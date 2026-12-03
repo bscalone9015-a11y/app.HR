@@ -143,12 +143,22 @@ richiedono la sessione.
 
 ## Regole principali
 
-- **Assenteismo reparto** = assenti / forza lavoro totale × 100. Sono assenti i lavoratori con una richiesta
-  `Approvato` o `In attesa` non ancora conclusa, oppure con stato `Malattia` / `Assente / Permesso`.
-  Il denominatore è `totalEmployees` del reparto (mai inferiore ai lavoratori censiti nel listone).
-- **Rifiuto automatico**: se la nuova richiesta porta il reparto **oltre** il 10%, il server la salva come
-  `Rifiutato (Auto 10%)` con la motivazione. Non aggiunge ore in busta paga. Chi è già conteggiato
-  come assente non fa salire la percentuale. Quando il manager rifiuta una richiesta in attesa, il posto si libera.
+- **Soglia del 10% sugli operatori**: gli operatori sono i lavoratori censiti nel listone del reparto.
+  Ogni giorno possono essere assenti al massimo il 10% degli operatori, **arrotondato per difetto**
+  (20 operatori → 2, 15 → 1, 10 → 1, meno di 10 → 0). In un giorno sono assenti i lavoratori con una
+  richiesta `Approvato` o `In attesa` che copre quel giorno; per la sola giornata di oggi contano anche gli stati
+  `Malattia` / `Assente / Permesso`.
+- **Rifiuto automatico 10%**: la soglia è verificata **per ogni giorno lavorativo** del periodo richiesto. Se in
+  almeno un giorno gli assenti superano il massimo, il server salva la richiesta come `Rifiutato (Auto 10%)`
+  indicando il giorno. Chi è già assente in quel giorno non fa salire il conteggio. Quando il manager rifiuta
+  una richiesta in attesa, il posto si libera.
+- **Preavviso di 2 giorni**: ferie e permessi vanno chiesti almeno 2 giorni di calendario prima del primo
+  giorno di assenza (malattia esclusa). Altrimenti la richiesta è salvata come `Rifiutato (Auto preavviso)`.
+  Le richieste devono iniziare e finire tra lunedì e venerdì.
+- I rifiuti automatici non aggiungono ore in busta paga e non occupano posti nella soglia.
+- **Calendario**: il dipendente vede i giorni da lunedì a venerdì con gli assenti del reparto (solo numeri,
+  mai i nomi dei colleghi) e il massimo consentito; selezionando un giorno vede turno e disponibilità e
+  solo allora può inviare la richiesta, con un avviso se verrà rifiutata in automatico.
 - **Ore in busta paga**: sono registrate solo all'approvazione (giorni lavorativi × 8h). `Malattia` va in
   ore malattia, le altre causali in altre assenze. Ferie, ROL e 104 scalano il relativo saldo; il saldo
   è ricontrollato anche al momento dell'approvazione.
@@ -162,8 +172,10 @@ richiedono la sessione.
 
 | Scenario | Come provarlo |
 |---|---|
-| Richiesta accettata al limite | `emp-89421` Alessandro Rossi (PRESSE, 1/20 assenti) → invia Ferie → 10%, In attesa |
-| Rifiuto automatico 10% | `emp-89441` Valentina Barbieri (QUALITA', 1/10 già in malattia) → invia → Rifiutato (Auto 10%) |
+| Calendario | `emp-89421` Alessandro Rossi (PRESSE, 20 operatori, max 2 assenti) → tocca un giorno libero tra 2 settimane → Ferie → In attesa |
+| Rifiuto automatico 10% | Stesso utente → tocca uno dei giorni arancioni 2/2 (tra 5 e 7 giorni lavorativi) → Rifiutato (Auto 10%) |
+| Rifiuto per preavviso | Stesso utente → tocca il giorno lavorativo successivo → Permesso ROL → Rifiutato (Auto preavviso) |
+| Reparto piccolo | `emp-89441` Valentina Barbieri (QUALITA', 10 operatori, max 1) → collega in malattia fino a 3 giorni lavorativi da oggi → giorni pieni |
 | Aggiornamento live | Due finestre (una in incognito): `emp-89473` (Riccardo Serra) e `capo.office`. La richiesta inviata dal dipendente compare subito al caporeparto |
 | Doppio check QR | `hr.admin` › Timbrature QR → scansione tornello / totem → log aggiornato anche in Doppio Check |
 | Giustificativa | Alessandro Rossi ha una Mancata Uscita → Invia giustificativa → `capo.presse` › Permessi & Giustificative |

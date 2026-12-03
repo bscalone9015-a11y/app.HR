@@ -42,11 +42,14 @@ import {
 import { AppError, createServices, type ServiceResult } from '../server/services';
 import { DatabaseSync, loadSqlite } from './sqlite';
 
-const DB_KEY = 'workshift-demo-db';
-const VERSION_KEY = 'workshift-demo-version';
-const TOKEN_KEY = 'workshift-demo-session';
+/** Versione dei dati demo: se cambia, i dati salvati nel browser vengono rigenerati */
+const DATA_VERSION = 'v3';
+const DB_KEY = `workshift-demo-db-${DATA_VERSION}`;
+const VERSION_KEY = `workshift-demo-version-${DATA_VERSION}`;
+const TOKEN_KEY = `workshift-demo-session-${DATA_VERSION}`;
 /** Numero di salvataggi: ogni scheda si riallinea se un'altra ha salvato dopo di lei */
-const REV_KEY = 'workshift-demo-rev';
+const REV_KEY = `workshift-demo-rev-${DATA_VERSION}`;
+const OLD_KEYS = ['workshift-demo-db', 'workshift-demo-version', 'workshift-demo-rev'];
 
 const store = {
   get: (s: Storage | undefined, k: string) => {
@@ -96,6 +99,7 @@ interface Out {
 
 export async function startDemoServer() {
   await loadSqlite();
+  for (const k of OLD_KEYS) store.set(local, k, null);
   const saved = store.get(local, DB_KEY);
   DatabaseSync.initialBytes = saved ? fromB64(saved) : undefined;
   const db = openDatabase(':memory:');

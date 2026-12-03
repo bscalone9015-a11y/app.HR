@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { SessionUser } from '../../domain/permissions';
 import type { Department, Employee } from '../../domain/types';
-import { absentEmployeeIds } from '../../domain/rules';
+import { absentEmployeeIds, maxAbsentFor } from '../../domain/rules';
 import { useApp } from '../../store/appStore';
 import { Badge, Button, Card, EmptyState, inputCls, StatusBadge, TableWrap, td, th } from '../../components/ui/primitives';
 import { todayISO } from '../../lib/dates';
@@ -24,7 +24,7 @@ export function RosterPanel({ department, user }: { department: Department; user
   return (
     <Card
       title={`Listone reparto — ${department.id}`}
-      subtitle={`${roster.length} lavoratori censiti · forza lavoro ${department.totalEmployees} · ${absent.size} assenti`}
+      subtitle={`${roster.length} operatori · max ${maxAbsentFor(roster.length)} assenti al giorno · oggi ${absent.size} assenti`}
       actions={<Button onClick={openNew} data-testid="add-worker">+ Nuovo lavoratore</Button>}
     >
       <input className={`${inputCls} mb-3 sm:max-w-xs`} placeholder="Cerca nome, matricola, postazione…" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Cerca lavoratore" />

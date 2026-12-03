@@ -17,8 +17,6 @@ export interface Department {
   id: DepartmentId;
   /** Caporeparto */
   lead: string;
-  /** Forza lavoro totale del reparto (denominatore della regola del 10%) */
-  totalEmployees: number;
   roles: string[];
   stations: string[];
 }
@@ -65,7 +63,7 @@ export const LEAVE_TYPES = [
 ] as const;
 export type LeaveType = (typeof LEAVE_TYPES)[number];
 
-export type RequestStatus = 'In attesa' | 'Approvato' | 'Rifiutato' | 'Rifiutato (Auto 10%)';
+export type RequestStatus = 'In attesa' | 'Approvato' | 'Rifiutato' | 'Rifiutato (Auto 10%)' | 'Rifiutato (Auto preavviso)';
 
 export interface LeaveRequest {
   id: string;

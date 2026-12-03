@@ -31,7 +31,7 @@ export interface AppData extends SeedData {
   scans: ScanEvent[];
 }
 
-const MIGRATIONS: string[] = [
+export const MIGRATIONS: string[] = [
   // v1 — schema iniziale
   `
   CREATE TABLE departments (
@@ -153,6 +153,31 @@ const MIGRATIONS: string[] = [
   CREATE INDEX idx_sessions_user ON sessions(user_id);
   ALTER TABLE audit_log ADD COLUMN user_id TEXT;
   `,
+  // v3 — rifiuto automatico per preavviso; la soglia usa gli operatori censiti (niente forza lavoro dichiarata)
+  `
+  CREATE TABLE leave_requests_v3 (
+    id          TEXT PRIMARY KEY,
+    employee_id TEXT NOT NULL REFERENCES employees(id),
+    department  TEXT NOT NULL REFERENCES departments(id),
+    type        TEXT NOT NULL,
+    start_date  TEXT NOT NULL,
+    end_date    TEXT NOT NULL CHECK (end_date >= start_date),
+    notes       TEXT NOT NULL DEFAULT '',
+    status      TEXT NOT NULL CHECK (status IN ('In attesa','Approvato','Rifiutato','Rifiutato (Auto 10%)','Rifiutato (Auto preavviso)')),
+    created_at  TEXT NOT NULL,
+    decided_at  TEXT,
+    reason      TEXT,
+    hours       REAL NOT NULL DEFAULT 0
+  );
+  INSERT INTO leave_requests_v3 (id, employee_id, department, type, start_date, end_date, notes, status, created_at, decided_at, reason, hours)
+    SELECT id, employee_id, department, type, start_date, end_date, notes, status, created_at, decided_at, reason, hours FROM leave_requests;
+  DROP TABLE leave_requests;
+  ALTER TABLE leave_requests_v3 RENAME TO leave_requests;
+  CREATE INDEX idx_requests_department ON leave_requests(department, status);
+  CREATE INDEX idx_requests_employee ON leave_requests(employee_id);
+  CREATE INDEX idx_requests_dates ON leave_requests(start_date, end_date);
+  ALTER TABLE departments DROP COLUMN total_employees;
+  `,
 ];
 
 export interface UserRecord {
@@ -216,7 +241,6 @@ const json = <T>(v: unknown, fallback: T): T => {
 const toDepartment = (r: Row): Department => ({
   id: r.id as DepartmentId,
   lead: String(r.lead),
-  totalEmployees: num(r.total_employees),
   roles: json(r.roles, []),
   stations: json(r.stations, []),
 });
@@ -341,10 +365,8 @@ export const repo = {
   // -------------------------------------------------------------------------
   insertDepartment: (db: Db, d: Department, order: number) =>
     db
-      .prepare('INSERT INTO departments (id, lead, total_employees, roles, stations, sort_order) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(d.id, d.lead, d.totalEmployees, JSON.stringify(d.roles), JSON.stringify(d.stations), order),
-  setDepartmentTotal: (db: Db, id: string, total: number) =>
-    db.prepare('UPDATE departments SET total_employees = ? WHERE id = ?').run(total, id),
+      .prepare('INSERT INTO departments (id, lead, roles, stations, sort_order) VALUES (?, ?, ?, ?, ?)')
+      .run(d.id, d.lead, JSON.stringify(d.roles), JSON.stringify(d.stations), order),
 
   upsertEmployee: (db: Db, e: Employee, order?: number) =>
     db

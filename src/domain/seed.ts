@@ -13,46 +13,50 @@ import type {
 } from './types';
 import { WEEK_DAYS } from './types';
 
+/** Operatori per reparto nei dati demo (la soglia del 10% si calcola su questi) */
+const OPERATORS: Record<DepartmentId, number> = {
+  'PRESSE HF+TAGLIO': 20,
+  'LASER CUTTING+ SHOT BLASTING': 15,
+  "QUALITA'": 10,
+  MANUTENZIONE: 10,
+  'WELDING LINE': 18,
+  OFFICE: 12,
+};
+
 export const SEED_DEPARTMENTS: Department[] = [
   {
     id: 'PRESSE HF+TAGLIO',
     lead: 'Marco Bianchi',
-    totalEmployees: 20,
     roles: ['Operatore Pressa HF', 'Addetto Taglio', 'Attrezzista Stampi', 'Capoturno Presse'],
     stations: ['PRESSA-HF-01', 'PRESSA-HF-02', 'PRESSA-HF-03', 'PRESSA-HF-04', 'TAGLIO-01', 'TAGLIO-02'],
   },
   {
     id: 'LASER CUTTING+ SHOT BLASTING',
     lead: 'Giulia Ferri',
-    totalEmployees: 15,
     roles: ['Operatore Laser CNC', 'Addetto Granigliatura', 'Programmatore CNC'],
     stations: ['LINEA-CNC-02', 'LINEA-CNC-04', 'LASER-FIBER-01', 'GRANIGLIATRICE-01'],
   },
   {
     id: "QUALITA'",
     lead: 'Paolo Greco',
-    totalEmployees: 10,
     roles: ['Ispettore Qualità', 'Metrologo', 'Tecnico Controllo Qualità'],
     stations: ['LAB-METROLOGIA', 'CMM-01', 'BANCO-CQ-01'],
   },
   {
     id: 'MANUTENZIONE',
     lead: 'Luca Rinaldi',
-    totalEmployees: 8,
     roles: ['Manutentore Elettrico', 'Manutentore Meccanico', 'Tecnico PLC'],
     stations: ['OFFICINA-MANUT', 'TOTEM-MANUT-01'],
   },
   {
     id: 'WELDING LINE',
     lead: 'Andrea Conti',
-    totalEmployees: 18,
     roles: ['Saldatore MIG/MAG', 'Operatore Robot Saldatura', 'Saldatore TIG'],
     stations: ['ISOLA-WELD-01', 'ISOLA-WELD-02', 'ROBOT-WELD-03', 'LINEA-WELD-04'],
   },
   {
     id: 'OFFICE',
     lead: 'Francesca Romano',
-    totalEmployees: 12,
     roles: ['Impiegata Amministrativa', 'Addetto Paghe HR', 'Pianificatore Produzione', 'Buyer'],
     stations: ['UFFICIO-AMM', 'UFFICIO-HR', 'UFFICIO-PIANIF'],
   },
@@ -85,6 +89,24 @@ const SEED_EMPLOYEES: SeedEmp[] = [
   ['EMP-89473', 'Riccardo Serra', 'OFFICE', 'Pianificatore Produzione', 'UFFICIO-PIANIF', []],
 ];
 
+const FIRST = ['Luca', 'Giulia', 'Marco', 'Francesca', 'Andrea', 'Sofia', 'Lorenzo', 'Aurora', 'Gabriele', 'Alice', 'Tommaso', 'Ginevra', 'Riccardo', 'Beatrice', 'Edoardo', 'Emma', 'Pietro', 'Greta', 'Filippo', 'Noemi', 'Daniele', 'Camilla', 'Emanuele', 'Marta', 'Samuele'];
+const LAST = ['Bruno', 'Rizzo', 'Gentile', 'Lombardo', 'Martini', 'Bellini', 'Pellegrini', 'Palumbo', 'Sanna', 'Farina', 'Rinaldi', 'Monti', 'Cattaneo', 'Morelli', 'Amato', 'Silvestri', 'Mazza', 'Testa', 'Grassi', 'Parisi', 'Villa', 'Conte', 'Ferraro', 'Fabbri', 'Marchetti', 'Caputo', 'Messina', 'Orlando', 'Benedetti', 'Vitale', 'Valentini', 'Coppola', 'Donati', 'Bianco', 'Pagano'];
+
+/** Completa ogni reparto fino al numero di operatori previsto, con nomi e matricole deterministici */
+const fullRoster = (): SeedEmp[] => {
+  const out = [...SEED_EMPLOYEES];
+  let n = 0;
+  SEED_DEPARTMENTS.forEach((d, di) => {
+    const have = out.filter((e) => e[2] === d.id).length;
+    for (let k = have; k < OPERATORS[d.id]; k++, n++) {
+      const name = `${FIRST[(n * 7) % FIRST.length]} ${LAST[(n * 11 + di) % LAST.length]}`;
+      const code = `EMP-9${di + 1}${String(k + 1).padStart(3, '0')}`;
+      out.push([code, name, d.id, d.roles[k % d.roles.length] ?? 'Operatore', d.stations[k % d.stations.length] ?? '', []]);
+    }
+  });
+  return out;
+};
+
 // semplice PRNG deterministico per avere dati stabili
 const rng = (seed: number) => () => {
   seed = (seed * 9301 + 49297) % 233280;
@@ -104,7 +126,7 @@ const rotation: ShiftCode[] = ['M', 'P', 'N'];
 
 export const buildSeed = (today: string): SeedData => {
   const rand = rng(42);
-  const employees: Employee[] = SEED_EMPLOYEES.map(([code, name, department, role, station, certs], i) => ({
+  const employees: Employee[] = fullRoster().map(([code, name, department, role, station, certs], i) => ({
     id: code.toLowerCase(),
     code,
     name,
@@ -130,7 +152,7 @@ export const buildSeed = (today: string): SeedData => {
     return e;
   };
 
-  // Stati operativi iniziali: una malattia in Qualità (10% del reparto)
+  // Stati operativi iniziali: una malattia in Qualità (1 operatore su 10 = 10%)
   emp('EMP-89443').status = 'Malattia';
   emp('EMP-89443').sicknessHours += 16;
 
@@ -195,14 +217,55 @@ export const buildSeed = (today: string): SeedData => {
   attendance[`emp-89432|${lastWorking}`] = { employeeId: 'emp-89432', date: lastWorking, turnstileIn: '05:51', totemIn: '05:57', totemStation: 'GRANIGLIATRICE-01', turnstileOut: '15:30' };
 
   const now = new Date().toISOString();
+  /** n-esimo giorno lavorativo a partire da oggi (0 = oggi o il primo successivo) */
+  const workday = (n: number) => {
+    let d = today;
+    let seen = -1;
+    for (;;) {
+      const wd = weekDayOf(d);
+      if (wd !== 'Sab' && wd !== 'Dom' && ++seen === n) return d;
+      d = addDays(d, 1);
+    }
+  };
+  const pressFiller = employees.find((e) => e.department === 'PRESSE HF+TAGLIO' && e.code.startsWith('EMP-9'));
   const requests: LeaveRequest[] = [
+    {
+      id: 'req-seed-0',
+      employeeId: 'emp-89443',
+      department: "QUALITA'",
+      type: 'Malattia',
+      startDate: addDays(today, -1),
+      endDate: workday(3),
+      notes: 'Certificato INPS n. 2026-118734',
+      status: 'Approvato',
+      createdAt: now,
+      decidedAt: now,
+      hours: 0,
+    },
+    ...(pressFiller
+      ? [
+          {
+            id: 'req-seed-7',
+            employeeId: pressFiller.id,
+            department: 'PRESSE HF+TAGLIO' as const,
+            type: 'Ferie' as const,
+            startDate: workday(5),
+            endDate: workday(7),
+            notes: 'Ferie programmate',
+            status: 'Approvato' as const,
+            createdAt: now,
+            decidedAt: now,
+            hours: 24,
+          },
+        ]
+      : []),
     {
       id: 'req-seed-1',
       employeeId: 'emp-89422',
       department: 'PRESSE HF+TAGLIO',
       type: 'Ferie',
-      startDate: addDays(today, 7),
-      endDate: addDays(today, 11),
+      startDate: workday(5),
+      endDate: workday(9),
       notes: 'Ferie programmate',
       status: 'In attesa',
       createdAt: now,
@@ -213,8 +276,8 @@ export const buildSeed = (today: string): SeedData => {
       employeeId: 'emp-89431',
       department: 'LASER CUTTING+ SHOT BLASTING',
       type: 'Legge 104/92',
-      startDate: addDays(today, 2),
-      endDate: addDays(today, 2),
+      startDate: workday(2),
+      endDate: workday(2),
       notes: 'Prot. INPS 2026/0045',
       status: 'Approvato',
       createdAt: now,
@@ -226,8 +289,8 @@ export const buildSeed = (today: string): SeedData => {
       employeeId: 'emp-89461',
       department: 'WELDING LINE',
       type: 'Donazione Sangue',
-      startDate: addDays(today, 3),
-      endDate: addDays(today, 3),
+      startDate: workday(4),
+      endDate: workday(4),
       notes: 'AVIS',
       status: 'In attesa',
       createdAt: now,

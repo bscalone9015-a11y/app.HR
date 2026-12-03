@@ -2,7 +2,8 @@ import { useEffect, useMemo, useState } from 'react';
 import { AbsenteeismMeter } from '../../components/AbsenteeismMeter';
 import { Card, cx, inputCls, StatTile } from '../../components/ui/primitives';
 import { can, type Capability, type SessionUser } from '../../domain/permissions';
-import { detectOvertime } from '../../domain/rules';
+import { ABSENCE_THRESHOLD } from '../../domain/constants';
+import { detectOvertime, isAutoRejected } from '../../domain/rules';
 import type { DepartmentId } from '../../domain/types';
 import { useApp } from '../../store/appStore';
 import { AnalyticsPanel } from './AnalyticsPanel';
@@ -55,7 +56,7 @@ export function ManagerView({ user }: { user: SessionUser }) {
     const pendingReq = requests.filter((r) => r.department === deptId && r.status === 'In attesa').length;
     const pendingJust = justifications.filter((j) => j.department === deptId && j.status === 'In attesa').length;
     const pendingOt = detectOvertime(employees, attendance, shifts, decisions).filter((o) => o.department === deptId && o.status === 'In attesa').length;
-    const autoRejected = requests.filter((r) => r.department === deptId && r.status === 'Rifiutato (Auto 10%)').length;
+    const autoRejected = requests.filter((r) => r.department === deptId && isAutoRejected(r.status)).length;
     return { approvals: pendingReq + pendingJust, overtime: pendingOt, pendingReq, pendingJust, autoRejected };
   }, [requests, justifications, employees, attendance, shifts, decisions, deptId]);
 
@@ -81,10 +82,10 @@ export function ManagerView({ user }: { user: SessionUser }) {
           <p className="mt-1 text-xs text-slate-500">{snap.absent}/{snap.total} assenti</p>
         </Card>
         <div className="grid grid-cols-2 gap-3 lg:col-span-2">
-          <StatTile label="Forza lavoro" value={department.totalEmployees} hint={`${roster} censiti nel listone`} />
+          <StatTile label="Operatori" value={roster} hint={`Max ${snap.max} assenti al giorno (soglia ${ABSENCE_THRESHOLD}%)`} />
           <StatTile label="Richieste in attesa" value={counters.pendingReq} hint={`${counters.pendingJust} giustificative da verificare`} tone={counters.pendingReq ? 'warning' : undefined} />
           <StatTile label="Straordinari da approvare" value={counters.overtime} />
-          <StatTile label="Rifiuti automatici 10%" value={counters.autoRejected} tone={counters.autoRejected ? 'critical' : undefined} hint="Richieste bloccate dalla soglia" />
+          <StatTile label="Rifiuti automatici" value={counters.autoRejected} tone={counters.autoRejected ? 'critical' : undefined} hint="Soglia 10% o preavviso insufficiente" />
         </div>
       </div>
 

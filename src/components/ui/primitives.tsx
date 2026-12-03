@@ -49,6 +49,7 @@ const STATUS_TONE: Record<string, Tone> = {
   Approvato: 'green',
   Rifiutato: 'red',
   'Rifiutato (Auto 10%)': 'violet',
+  'Rifiutato (Auto preavviso)': 'violet',
   'In Servizio': 'green',
   'In Turno': 'blue',
   'Assente / Permesso': 'amber',
@@ -59,6 +60,7 @@ const STATUS_ICON: Record<string, string> = {
   Approvato: '✓',
   Rifiutato: '✕',
   'Rifiutato (Auto 10%)': '⛔',
+  'Rifiutato (Auto preavviso)': '⛔',
 };
 
 export function StatusBadge({ status }: { status: RequestStatus | string }) {

@@ -2,6 +2,10 @@ import type { LeaveType, ShiftCode, ShiftDef } from './types';
 
 /** Soglia massima di assenteismo per reparto (%) */
 export const ABSENCE_THRESHOLD = 10;
+/** Preavviso minimo (giorni di calendario) per richiedere ferie e permessi */
+export const NOTICE_DAYS = 2;
+/** Causali non programmabili, escluse dalla regola del preavviso */
+export const NOTICE_EXEMPT: LeaveType[] = ['Malattia'];
 /** Ore lavorative standard per giornata */
 export const HOURS_PER_DAY = 8;
 /** Minuti di tolleranza oltre fine turno prima di rilevare uno straordinario */

@@ -5,12 +5,13 @@ import { join } from 'node:path';
 import type { Server } from 'node:http';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { AuthConfig, MeResponse, MutationResponse, Snapshot, UserAccount } from '../src/domain/api';
+import { createRequire } from 'node:module';
 import { buildSeed } from '../src/domain/seed';
 import { detectOvertime } from '../src/domain/rules';
 import { addDays, toISODate } from '../src/lib/dates';
 import { createApp } from './app';
 import { DEMO_PASSWORD, LoginLimiter, seedDemoUsers } from './auth';
-import { openDatabase, seedDatabase, type Db } from './db';
+import { MIGRATIONS, openDatabase, repo, seedDatabase, type Db } from './db';
 
 // martedì 1 dicembre 2026, 10:00 ora locale
 const NOW = new Date(2026, 11, 1, 10, 0, 0);
@@ -75,8 +76,9 @@ const as = async (username: string, password = DEMO_PASSWORD): Promise<Client> =
 const leave = (employeeId: string, extra: Record<string, unknown> = {}) => ({
   employeeId,
   type: 'Ferie',
-  startDate: addDays(TODAY, 7),
-  endDate: addDays(TODAY, 7),
+  // ven 11/12: rispetta il preavviso e in Presse c'è ancora un posto (1/2)
+  startDate: addDays(TODAY, 10),
+  endDate: addDays(TODAY, 10),
   notes: 'test',
   ...extra,
 });
@@ -164,7 +166,11 @@ describe('ruolo DIPENDENTE', () => {
     expect(Object.keys(s.attendance).every((k) => k.startsWith('emp-89421|'))).toBe(true);
     expect(Object.keys(s.shifts)).toEqual(['emp-89421']);
     // l'assenteismo del reparto è calcolato sui dati completi
-    expect(s.stats.absenteeism['PRESSE HF+TAGLIO']).toMatchObject({ absent: 1, total: 20 });
+    expect(s.stats.absenteeism['PRESSE HF+TAGLIO']).toMatchObject({ absent: 0, total: 20, max: 2 });
+    // calendario del reparto: solo conteggi per giorno lavorativo, nessun nome
+    expect(s.stats.calendar['PRESSE HF+TAGLIO']).toMatchObject({ '2026-12-08': 2, '2026-12-11': 1 });
+    expect(s.stats.calendar['PRESSE HF+TAGLIO']?.['2026-12-05']).toBeUndefined(); // sabato
+    expect(Object.keys(s.stats.calendar)).toEqual(['PRESSE HF+TAGLIO']);
   });
 
   it('può inviare richieste e giustificative solo per sé', async () => {
@@ -312,11 +318,41 @@ describe('ruolo HR', () => {
 // ============================================================================
 describe('regole di business', () => {
   it('rifiuta automaticamente oltre il 10% senza ore in busta paga', async () => {
-    const emp = await as('emp-89441'); // QUALITA': 1/10 già in malattia
-    const { status, body } = await emp.call('POST', '/leave-requests', leave('emp-89441'));
+    const emp = await as('emp-89441'); // QUALITA': 1/10 in malattia fino a ven 4/12
+    const day = addDays(TODAY, 2);
+    const { status, body } = await emp.call('POST', '/leave-requests', leave('emp-89441', { startDate: day, endDate: day }));
     expect(status).toBe(201);
     expect(body.result).toMatchObject({ status: 'Rifiutato (Auto 10%)', hours: 0 });
     expect((body.result as { reason: string }).reason).toMatch(/20\.0%/);
+  });
+
+  it('applica la soglia a ogni giorno del periodo richiesto', async () => {
+    const emp = await as('emp-89421'); // Presse: 8–10/12 già 2 assenti su 20
+    const res = await emp.call('POST', '/leave-requests', leave('emp-89421', { startDate: '2026-12-07', endDate: '2026-12-11' }));
+    expect(res.body.result).toMatchObject({ status: 'Rifiutato (Auto 10%)' });
+    expect((res.body.result as { reason: string }).reason).toMatch(/08 dic/);
+  });
+
+  it('rifiuta automaticamente i permessi chiesti con meno di 2 giorni di preavviso', async () => {
+    const emp = await as('emp-89421');
+    const tomorrow = addDays(TODAY, 1);
+    const res = await emp.call('POST', '/leave-requests', leave('emp-89421', { type: 'Permesso ROL', startDate: tomorrow, endDate: tomorrow }));
+    expect(res.status).toBe(201);
+    expect(res.body.notice?.title).toBe('Rifiutato (Auto preavviso)');
+    expect(res.body.result).toMatchObject({ status: 'Rifiutato (Auto preavviso)', hours: 0 });
+    expect((res.body.result as { reason: string }).reason).toMatch(/almeno 2 giorni prima/);
+    // la richiesta respinta non occupa posti nella soglia
+    expect(res.body.state.stats.calendar['PRESSE HF+TAGLIO']?.[tomorrow]).toBe(0);
+    // la malattia non richiede preavviso
+    const sick = await emp.call('POST', '/leave-requests', leave('emp-89421', { type: 'Malattia', startDate: tomorrow, endDate: tomorrow }));
+    expect(sick.body.result).toMatchObject({ status: 'In attesa' });
+  });
+
+  it('accetta solo richieste che iniziano e finiscono in un giorno lavorativo', async () => {
+    const emp = await as('emp-89421');
+    const saturday = '2026-12-12';
+    expect((await emp.call('POST', '/leave-requests', leave('emp-89421', { startDate: saturday, endDate: saturday }))).status).toBe(400);
+    expect((await emp.call('POST', '/leave-requests', leave('emp-89421', { startDate: '2026-12-11', endDate: '2026-12-14' }))).status).toBe(201);
   });
 
   it('il rifiuto del manager libera il posto nella soglia', async () => {
@@ -411,8 +447,30 @@ describe('infrastruttura', () => {
       first.close();
       const second = openDatabase(path);
       expect((second.prepare('SELECT COUNT(*) AS n FROM users').get() as { n: number }).n).toBeGreaterThan(25);
-      expect((second.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(2);
+      expect((second.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(3);
       second.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('migra un database della versione precedente senza perdere le richieste', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'wsp-'));
+    try {
+      const path = join(dir, 'v2.db');
+      const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
+      const old = new DatabaseSync(path);
+      old.exec(`${MIGRATIONS[0]}${MIGRATIONS[1]} PRAGMA user_version = 2;`);
+      old.exec(`INSERT INTO departments VALUES ('OFFICE', 'Lead', 12, '[]', '[]', 0);
+        INSERT INTO employees (id, code, name, department, role, station, status) VALUES ('e1', 'EMP-1', 'Uno', 'OFFICE', 'r', 's', 'In Servizio');
+        INSERT INTO leave_requests (id, employee_id, department, type, start_date, end_date, status, created_at) VALUES ('r1', 'e1', 'OFFICE', 'Ferie', '2026-12-07', '2026-12-07', 'Rifiutato (Auto 10%)', '2026-12-01');`);
+      old.close();
+      const migrated = openDatabase(path);
+      expect((migrated.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(3);
+      expect(repo.requests(migrated).map((r) => [r.id, r.status])).toEqual([['r1', 'Rifiutato (Auto 10%)']]);
+      expect(repo.departments(migrated)[0]).toEqual({ id: 'OFFICE', lead: 'Lead', roles: [], stations: [] });
+      migrated.prepare("UPDATE leave_requests SET status = 'Rifiutato (Auto preavviso)' WHERE id = 'r1'").run();
+      migrated.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

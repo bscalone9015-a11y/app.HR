@@ -8,7 +8,8 @@ import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from
 import type { Request, Response } from 'express';
 import type { Snapshot } from '../src/domain/api';
 import { canAccessDepartment, type SessionUser } from '../src/domain/permissions';
-import { departmentAbsenteeism } from '../src/domain/rules';
+import { departmentAbsenteeism, departmentCalendar } from '../src/domain/rules';
+import { addDays, addMonths } from '../src/lib/dates';
 import type { DepartmentId, Employee } from '../src/domain/types';
 import { repo, type AppData, type Db, type UserRecord } from './db';
 
@@ -178,8 +179,14 @@ export function scopeSnapshot(data: AppData, version: number, user: SessionUser,
   const absenteeism = Object.fromEntries(
     data.departments.map((d) => [d.id, departmentAbsenteeism(d, data.employees, data.requests, today)]),
   ) as Snapshot['stats']['absenteeism'];
+  // calendario: assenti per giorno lavorativo, dal mese corrente ai due successivi (solo conteggi)
+  const from = `${today.slice(0, 8)}01`;
+  const to = addDays(`${addMonths(from, 3).slice(0, 8)}01`, -1);
+  const calendar = Object.fromEntries(
+    data.departments.map((d) => [d.id, departmentCalendar(d.id, data.employees, data.requests, from, to, today)]),
+  ) as Snapshot['stats']['calendar'];
 
-  if (user.role === 'HR') return { version, ...data, stats: { absenteeism } };
+  if (user.role === 'HR') return { version, ...data, stats: { absenteeism, calendar } };
 
   const visible = (e: Employee) =>
     user.role === 'DIPENDENTE' ? e.id === user.employeeId : canAccessDepartment(user, e.department);
@@ -201,6 +208,9 @@ export function scopeSnapshot(data: AppData, version: number, user: SessionUser,
     shifts: pick(data.shifts, (k) => k),
     overtimeDecisions: pick(data.overtimeDecisions, byEmployeeKey),
     scans: data.scans.filter((s) => ids.has(s.employeeId)),
-    stats: { absenteeism: Object.fromEntries(Object.entries(absenteeism).filter(([d]) => deptIds.has(d as DepartmentId))) as Snapshot['stats']['absenteeism'] },
+    stats: {
+      absenteeism: Object.fromEntries(Object.entries(absenteeism).filter(([d]) => deptIds.has(d as DepartmentId))) as Snapshot['stats']['absenteeism'],
+      calendar: Object.fromEntries(Object.entries(calendar).filter(([d]) => deptIds.has(d as DepartmentId))) as Snapshot['stats']['calendar'],
+    },
   };
 }

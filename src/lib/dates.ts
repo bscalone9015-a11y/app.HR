@@ -12,6 +12,15 @@ export const addDays = (iso: string, days: number): string => {
   return toISODate(d);
 };
 
+/** Stesso giorno del mese spostato di n mesi (il giorno viene limitato alla fine del mese) */
+export const addMonths = (iso: string, months: number): string => {
+  const [y, m, d] = iso.split('-').map(Number);
+  const target = new Date(y ?? 1970, (m ?? 1) - 1 + months, 1);
+  const last = new Date(target.getFullYear(), target.getMonth() + 1, 0).getDate();
+  target.setDate(Math.min(d ?? 1, last));
+  return toISODate(target);
+};
+
 export const parseISO = (iso: string): Date => {
   const [y, m, d] = iso.split('-').map(Number);
   return new Date(y ?? 1970, (m ?? 1) - 1, d ?? 1);

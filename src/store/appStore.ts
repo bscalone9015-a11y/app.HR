@@ -65,7 +65,7 @@ export interface AppState extends Snapshot, AppActions {
 
 const EMPTY: Snapshot = {
   version: 0,
-  stats: { absenteeism: {} },
+  stats: { absenteeism: {}, calendar: {} },
   departments: [],
   employees: [],
   requests: [],

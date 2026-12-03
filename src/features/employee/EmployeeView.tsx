@@ -2,7 +2,7 @@ import { AbsenteeismMeter } from '../../components/AbsenteeismMeter';
 import { Card, EmptyState } from '../../components/ui/primitives';
 import { useApp } from '../../store/appStore';
 import { useMediaQuery } from '../../lib/useMediaQuery';
-import { LeaveRequestForm } from './LeaveRequestForm';
+import { LeaveCalendar } from './LeaveCalendar';
 import { MissedPunchCard } from './MissedPunchCard';
 import { ProfileCard } from './ProfileCard';
 import { QrBadge } from './QrBadge';
@@ -32,21 +32,21 @@ export function EmployeeView({ employeeId, canSimulateScans = false }: { employe
     </Card>
   );
   const punches = <MissedPunchCard employee={employee} />;
-  const leave = <LeaveRequestForm employee={employee} />;
+  const calendar = <LeaveCalendar employee={employee} />;
   const shifts = <ShiftsAndHistory employee={employee} />;
 
   // Mobile-first: il badge QR (usato al tornello) segue subito il profilo
   if (!isDesktop)
     return (
       <div className="space-y-4">
-        {profile}{qr}{punches}{meter}{leave}{shifts}
+        {profile}{calendar}{qr}{punches}{meter}{shifts}
       </div>
     );
 
   return (
     <div className="grid grid-cols-2 gap-4">
-      <div className="space-y-4">{profile}{meter}{punches}{leave}</div>
-      <div className="space-y-4">{qr}{shifts}</div>
+      <div className="space-y-4">{profile}{calendar}</div>
+      <div className="space-y-4">{qr}{meter}{punches}{shifts}</div>
     </div>
   );
 }

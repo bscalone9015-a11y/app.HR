@@ -2,7 +2,7 @@
 // Pure business rules: absenteeism (10% rule), anomalies, overtime, HR KPIs.
 // No React / no store here, so everything is unit-testable.
 // ---------------------------------------------------------------------------
-import { ABSENCE_THRESHOLD, HOURS_PER_DAY, OVERTIME_TOLERANCE_MIN, SHIFTS } from './constants';
+import { ABSENCE_THRESHOLD, HOURS_PER_DAY, NOTICE_DAYS, NOTICE_EXEMPT, OVERTIME_TOLERANCE_MIN, SHIFTS } from './constants';
 import type {
   AnomalyKind,
   AttendanceRecord,
@@ -11,50 +11,77 @@ import type {
   Employee,
   Justification,
   LeaveRequest,
+  LeaveType,
   OvertimeDecision,
   OvertimeEntry,
   RequestStatus,
   WeekPlan,
 } from './types';
-import { hhmmToMinutes, weekDayOf, workingDaysBetween } from '../lib/dates';
+import { addDays, formatDate, hhmmToMinutes, weekDayOf, workingDaysBetween } from '../lib/dates';
 
 export const ACTIVE_STATUSES: RequestStatus[] = ['Approvato', 'In attesa'];
 
 export const isActiveRequest = (r: LeaveRequest, today: string): boolean =>
   ACTIVE_STATUSES.includes(r.status) && r.endDate >= today;
 
+export const isAutoRejected = (s: RequestStatus): boolean => s === 'Rifiutato (Auto 10%)' || s === 'Rifiutato (Auto preavviso)';
+
 export const isAbsentStatus = (e: Employee): boolean => e.status === 'Assente / Permesso' || e.status === 'Malattia';
 
-/** Denominatore: forza lavoro dichiarata, mai inferiore al personale censito nel listone */
-export const departmentHeadcount = (dept: Department, employees: Employee[]): number =>
-  Math.max(dept.totalEmployees, employees.filter((e) => e.department === dept.id).length);
+export const isWeekday = (iso: string): boolean => {
+  const wd = weekDayOf(iso);
+  return wd !== 'Sab' && wd !== 'Dom';
+};
+
+/** Giorni lavorativi (lun–ven) compresi tra due date */
+export const weekdaysBetween = (startISO: string, endISO: string): string[] => {
+  const out: string[] = [];
+  for (let d = startISO; d <= endISO; d = addDays(d, 1)) if (isWeekday(d)) out.push(d);
+  return out;
+};
+
+/** Operatori del reparto: i lavoratori censiti nel listone */
+export const departmentHeadcount = (deptId: DepartmentId, employees: Employee[]): number =>
+  employees.filter((e) => e.department === deptId).length;
+
+/** Assenti massimi consentiti in un giorno: 10% degli operatori, arrotondato per difetto */
+export const maxAbsentFor = (operators: number): number => Math.floor((operators * ABSENCE_THRESHOLD) / 100 + 1e-9);
 
 /**
- * Insieme dei lavoratori assenti nel reparto: richieste attive (Approvato / In attesa)
- * non ancora concluse + lavoratori con stato operativo di assenza/malattia.
+ * Lavoratori del reparto assenti in un giorno: richieste attive (Approvato / In attesa)
+ * che coprono quel giorno + per la sola giornata odierna lo stato operativo (malattia / assente).
  */
-export const absentEmployeeIds = (
+export const absentOnDay = (
   deptId: DepartmentId,
   employees: Employee[],
   requests: LeaveRequest[],
+  day: string,
   today: string,
 ): Set<string> => {
   const inDept = new Set(employees.filter((e) => e.department === deptId).map((e) => e.id));
   const ids = new Set<string>();
-  for (const r of requests) if (inDept.has(r.employeeId) && isActiveRequest(r, today)) ids.add(r.employeeId);
-  for (const e of employees) if (e.department === deptId && isAbsentStatus(e)) ids.add(e.id);
+  for (const r of requests)
+    if (inDept.has(r.employeeId) && ACTIVE_STATUSES.includes(r.status) && r.startDate <= day && r.endDate >= day) ids.add(r.employeeId);
+  if (day === today) for (const e of employees) if (e.department === deptId && isAbsentStatus(e)) ids.add(e.id);
   return ids;
 };
 
+/** Assenti oggi nel reparto */
+export const absentEmployeeIds = (deptId: DepartmentId, employees: Employee[], requests: LeaveRequest[], today: string): Set<string> =>
+  absentOnDay(deptId, employees, requests, today, today);
+
 export interface AbsenteeismSnapshot {
   absent: number;
+  /** Operatori del reparto */
   total: number;
+  /** Assenti massimi consentiti al giorno (10% degli operatori) */
+  max: number;
   percent: number;
   level: 'ok' | 'warning' | 'critical';
 }
 
-export const absenteeismLevel = (percent: number): AbsenteeismSnapshot['level'] =>
-  percent > ABSENCE_THRESHOLD ? 'critical' : percent >= ABSENCE_THRESHOLD * 0.7 ? 'warning' : 'ok';
+export const absenteeismLevel = (absent: number, max: number): AbsenteeismSnapshot['level'] =>
+  absent > max ? 'critical' : absent > 0 && absent >= max ? 'warning' : 'ok';
 
 export const departmentAbsenteeism = (
   dept: Department,
@@ -62,45 +89,98 @@ export const departmentAbsenteeism = (
   requests: LeaveRequest[],
   today: string,
 ): AbsenteeismSnapshot => {
-  const total = departmentHeadcount(dept, employees);
+  const total = departmentHeadcount(dept.id, employees);
+  const max = maxAbsentFor(total);
   const absent = absentEmployeeIds(dept.id, employees, requests, today).size;
   const percent = total > 0 ? (absent / total) * 100 : 0;
-  return { absent, total, percent, level: absenteeismLevel(percent) };
+  return { absent, total, max, percent, level: absenteeismLevel(absent, max) };
 };
+
+/** Assenti per giorno lavorativo (solo conteggi, nessun nome) da `from` a `to` */
+export const departmentCalendar = (
+  deptId: DepartmentId,
+  employees: Employee[],
+  requests: LeaveRequest[],
+  from: string,
+  to: string,
+  today: string,
+): Record<string, number> =>
+  Object.fromEntries(weekdaysBetween(from, to).map((d) => [d, absentOnDay(deptId, employees, requests, d, today).size]));
 
 export interface ThresholdCheck {
   allowed: boolean;
   projectedPercent: number;
   projectedAbsent: number;
   total: number;
+  max: number;
+  /** Primo giorno che supera la soglia */
+  day?: string;
   reason?: string;
 }
 
 /**
- * Regola critica: una nuova richiesta che porta il reparto oltre il 10% è rifiutata automaticamente.
- * Se il lavoratore è già conteggiato come assente, la richiesta non aumenta la percentuale.
+ * Regola critica del 10%, verificata giorno per giorno: la richiesta è rifiutata in automatico
+ * se in almeno un giorno lavorativo del periodo gli assenti del reparto superano il 10% degli operatori.
+ * Chi è già assente in quel giorno non fa aumentare il conteggio.
  */
 export const checkAbsenceThreshold = (
   employee: Employee,
   dept: Department,
   employees: Employee[],
   requests: LeaveRequest[],
+  startDate: string,
+  endDate: string,
   today: string,
 ): ThresholdCheck => {
-  const ids = absentEmployeeIds(dept.id, employees, requests, today);
-  ids.add(employee.id);
-  const total = departmentHeadcount(dept, employees);
-  const projectedPercent = total > 0 ? (ids.size / total) * 100 : 100;
-  const allowed = projectedPercent <= ABSENCE_THRESHOLD + 1e-9;
+  const total = departmentHeadcount(dept.id, employees);
+  const max = maxAbsentFor(total);
+  let worst = { day: startDate, absent: 0 };
+  for (const day of weekdaysBetween(startDate, endDate)) {
+    const ids = absentOnDay(dept.id, employees, requests, day, today);
+    ids.add(employee.id);
+    if (ids.size > worst.absent) worst = { day, absent: ids.size };
+    if (ids.size > max) break;
+  }
+  const allowed = worst.absent <= max;
+  const projectedPercent = total > 0 ? (worst.absent / total) * 100 : 100;
   return {
     allowed,
     projectedPercent,
-    projectedAbsent: ids.size,
+    projectedAbsent: worst.absent,
     total,
+    max,
+    day: allowed ? undefined : worst.day,
     reason: allowed
       ? undefined
-      : `Rifiuto automatico: con questa assenza il reparto ${dept.id} salirebbe al ${projectedPercent.toFixed(1)}% ` +
-        `(${ids.size}/${total} assenti), oltre la soglia massima del ${ABSENCE_THRESHOLD}%.`,
+      : `Rifiuto automatico: il ${formatDate(worst.day)} il reparto ${dept.id} avrebbe ${worst.absent} assenti su ${total} operatori ` +
+        `(${projectedPercent.toFixed(1)}%), oltre il massimo di ${max} consentito dalla soglia del ${ABSENCE_THRESHOLD}%.`,
+  };
+};
+
+/** Primo giorno lavorativo richiedibile rispettando il preavviso */
+export const firstAllowedDay = (today: string): string => {
+  let d = addDays(today, NOTICE_DAYS);
+  while (!isWeekday(d)) d = addDays(d, 1);
+  return d;
+};
+
+export interface NoticeCheck {
+  allowed: boolean;
+  firstAllowed: string;
+  reason?: string;
+}
+
+/** Regola del preavviso: permessi e ferie vanno chiesti almeno NOTICE_DAYS giorni prima (malattia esclusa) */
+export const checkNotice = (type: LeaveType, startDate: string, today: string): NoticeCheck => {
+  const firstAllowed = firstAllowedDay(today);
+  const allowed = NOTICE_EXEMPT.includes(type) || startDate >= firstAllowed;
+  return {
+    allowed,
+    firstAllowed,
+    reason: allowed
+      ? undefined
+      : `Rifiuto automatico: ${type} va richiesto almeno ${NOTICE_DAYS} giorni prima. ` +
+        `Per il ${formatDate(startDate)} il preavviso è insufficiente (primo giorno richiedibile: ${formatDate(firstAllowed)}).`,
   };
 };
 

@@ -4,7 +4,7 @@ import { cx } from './ui/primitives';
 
 const LEVEL = {
   ok: { bar: 'bg-emerald-500', text: 'text-emerald-700 dark:text-emerald-400', label: 'Sotto soglia', icon: '●' },
-  warning: { bar: 'bg-amber-500', text: 'text-amber-700 dark:text-amber-400', label: 'Vicino alla soglia', icon: '▲' },
+  warning: { bar: 'bg-amber-500', text: 'text-amber-700 dark:text-amber-400', label: 'Al limite', icon: '▲' },
   critical: { bar: 'bg-rose-500', text: 'text-rose-700 dark:text-rose-400', label: 'Oltre soglia', icon: '■' },
 } as const;
 
@@ -32,8 +32,8 @@ export function AbsenteeismMeter({ snap, compact }: { snap: AbsenteeismSnapshot;
       </div>
       {!compact && (
         <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
-          <strong className="tabular-nums">{snap.absent}</strong> assenti su <strong className="tabular-nums">{snap.total}</strong> dipendenti del reparto
-          (assenze attive approvate o in attesa).
+          Oggi <strong className="tabular-nums">{snap.absent}</strong> assenti su <strong className="tabular-nums">{snap.total}</strong> operatori.
+          Massimo consentito: <strong className="tabular-nums">{snap.max}</strong> al giorno ({ABSENCE_THRESHOLD}% degli operatori).
         </p>
       )}
     </div>

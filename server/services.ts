@@ -6,7 +6,7 @@
 import { randomUUID } from 'node:crypto';
 import { BALANCE_FOR_LEAVE, SHIFTS } from '../src/domain/constants';
 import { can, canAccessDepartment, canActOnEmployee, type Capability, type SessionUser } from '../src/domain/permissions';
-import { checkAbsenceThreshold, detectOvertime, leaveHours } from '../src/domain/rules';
+import { checkAbsenceThreshold, checkNotice, detectOvertime, isWeekday, leaveHours } from '../src/domain/rules';
 import type {
   ChangePasswordInput,
   CreateUserInput,
@@ -94,13 +94,22 @@ export function createServices(db: Db, clock: Clock) {
         if (!dept) throw notFound('Reparto');
         if (input.endDate < input.startDate)
           throw new AppError(400, 'Date non valide', 'La data di fine deve essere uguale o successiva alla data di inizio.');
+        if (!isWeekday(input.startDate) || !isWeekday(input.endDate))
+          throw new AppError(400, 'Giorno non lavorativo', 'Inizio e fine della richiesta devono cadere tra lunedì e venerdì.');
         const hours = leaveHours(input.startDate, input.endDate);
         const balanceKey = BALANCE_FOR_LEAVE[input.type];
         if (balanceKey && employee.balances[balanceKey] < hours)
           throw new AppError(422, 'Saldo insufficiente', `Richieste ${hours}h di ${input.type}, disponibili ${employee.balances[balanceKey]}h.`);
 
-        // Regola critica del 10%: calcolata sui dati committati, dentro la stessa transazione
-        const check = checkAbsenceThreshold(employee, dept, repo.employees(db), repo.requests(db), today());
+        // Regole automatiche, sui dati committati e dentro la stessa transazione:
+        // 1) preavviso minimo di 2 giorni  2) massimo 10% degli operatori assenti in ogni giorno del periodo
+        const notice = checkNotice(input.type, input.startDate, today());
+        const threshold = notice.allowed
+          ? checkAbsenceThreshold(employee, dept, repo.employees(db), repo.requests(db), input.startDate, input.endDate, today())
+          : undefined;
+        const status: LeaveRequest['status'] = !notice.allowed ? 'Rifiutato (Auto preavviso)' : threshold?.allowed ? 'In attesa' : 'Rifiutato (Auto 10%)';
+        const reason = notice.reason ?? threshold?.reason;
+        const accepted = status === 'In attesa';
         const now = nowIso();
         const request: LeaveRequest = {
           id: uid('req'),
@@ -110,19 +119,19 @@ export function createServices(db: Db, clock: Clock) {
           startDate: input.startDate,
           endDate: input.endDate,
           notes: input.notes.trim(),
-          status: check.allowed ? 'In attesa' : 'Rifiutato (Auto 10%)',
+          status,
           createdAt: now,
-          decidedAt: check.allowed ? undefined : now,
-          reason: check.reason,
+          decidedAt: accepted ? undefined : now,
+          reason,
           hours: 0, // nessuna ora in busta paga finché non approvata
         };
         repo.insertRequest(db, request);
-        repo.audit(db, check.allowed ? 'leave.submitted' : 'leave.auto_rejected', { id: request.id, employeeId: employee.id, projectedPercent: check.projectedPercent }, now, actor.id);
+        repo.audit(db, accepted ? 'leave.submitted' : 'leave.auto_rejected', { id: request.id, employeeId: employee.id, status, day: threshold?.day }, now, actor.id);
         return {
           result: request,
-          notice: check.allowed
+          notice: accepted
             ? { kind: 'success', title: 'Richiesta inviata', message: `${input.type}: in attesa di approvazione del caporeparto.` }
-            : { kind: 'warning', title: 'Rifiutato (Auto 10%)', message: check.reason },
+            : { kind: 'warning', title: status, message: reason },
         };
       });
     },
@@ -287,10 +296,6 @@ export function createServices(db: Db, clock: Clock) {
         }
         // il nome dell'account segue l'anagrafica
         for (const u of repo.users(db)) if (u.employeeId === employee.id && u.displayName !== name) repo.updateUserProfile(db, u.id, name, u.department);
-        // la forza lavoro dichiarata non può essere inferiore al personale censito
-        const count = repo.employees(db).filter((e) => e.department === employee.department).length;
-        const dept = repo.department(db, employee.department);
-        if (dept && count > dept.totalEmployees) repo.setDepartmentTotal(db, dept.id, count);
         repo.audit(db, existing ? 'employee.updated' : 'employee.created', { id: employee.id, code }, nowIso(), actor.id);
         return {
           result: employee,

@@ -32,7 +32,11 @@ export interface Notice {
 export interface Snapshot {
   version: number;
   /** Statistiche calcolate dal server sui dati completi (visibili anche a chi non vede i singoli) */
-  stats: { absenteeism: Partial<Record<DepartmentId, AbsenteeismSnapshot>> };
+  stats: {
+    absenteeism: Partial<Record<DepartmentId, AbsenteeismSnapshot>>;
+    /** Assenti per giorno lavorativo (yyyy-mm-dd → numero), per reparto */
+    calendar: Partial<Record<DepartmentId, Record<string, number>>>;
+  };
   departments: Department[];
   employees: Employee[];
   requests: LeaveRequest[];
