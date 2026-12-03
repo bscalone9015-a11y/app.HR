@@ -10,9 +10,11 @@ const SERIES_VAR = ['var(--series-1)', 'var(--series-2)', 'var(--series-3)', 'va
 
 interface Tip { x: number; y: number; text: string }
 
-export function AnalyticsPanel({ deptId }: { deptId: DepartmentId }) {
+/** companyWide: confronto tra tutti i reparti (HR); altrimenti solo il reparto dell'utente */
+export function AnalyticsPanel({ deptId, companyWide }: { deptId: DepartmentId; companyWide: boolean }) {
   const requests = useApp((s) => s.requests);
-  const [scope, setScope] = useState<'DEPT' | 'ALL'>('ALL');
+  const [scopeChoice, setScope] = useState<'DEPT' | 'ALL'>('ALL');
+  const scope = companyWide ? scopeChoice : 'DEPT';
   const [tableView, setTableView] = useState(false);
   const [tip, setTip] = useState<Tip | null>(null);
 
@@ -33,14 +35,14 @@ export function AnalyticsPanel({ deptId }: { deptId: DepartmentId }) {
 
   const byDept = useMemo(
     () =>
-      DEPARTMENT_IDS.map((id) => {
+      (companyWide ? DEPARTMENT_IDS : [deptId]).map((id) => {
         const rs = counted.filter((r) => r.department === id);
         const total = rs.reduce((s, r) => s + days(r), 0);
         const segs = SPECIAL_LEAVES.map((t) => rs.filter((r) => r.type === t).reduce((s, r) => s + days(r), 0));
         const special = segs.reduce((a, b) => a + b, 0);
         return { id, segs, special, total, incidence: total ? (special / total) * 100 : 0 };
       }),
-    [counted],
+    [counted, companyWide, deptId],
   );
   const maxDeptDays = Math.max(1, ...byDept.map((d) => d.special));
 
@@ -56,13 +58,13 @@ export function AnalyticsPanel({ deptId }: { deptId: DepartmentId }) {
         subtitle="Giorni lavorativi di assenza (approvate + in attesa)"
         actions={
           <>
-            <div className="inline-flex rounded-lg bg-slate-100 p-0.5 text-xs dark:bg-slate-800">
+            {companyWide && <div className="inline-flex rounded-lg bg-slate-100 p-0.5 text-xs dark:bg-slate-800">
               {(['ALL', 'DEPT'] as const).map((s) => (
                 <button key={s} type="button" aria-pressed={scope === s} onClick={() => setScope(s)} className={`rounded-md px-2.5 py-1 ${scope === s ? 'bg-white font-semibold shadow dark:bg-slate-900' : 'text-slate-600 dark:text-slate-400'}`}>
                   {s === 'ALL' ? 'Azienda' : deptId}
                 </button>
               ))}
-            </div>
+            </div>}
             <Button size="sm" variant="ghost" onClick={() => setTableView((v) => !v)}>{tableView ? 'Grafico' : 'Tabella'}</Button>
           </>
         }

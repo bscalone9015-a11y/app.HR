@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import type { SessionUser } from '../../domain/permissions';
 import type { Department, Employee } from '../../domain/types';
 import { absentEmployeeIds } from '../../domain/rules';
 import { useApp } from '../../store/appStore';
@@ -6,7 +7,7 @@ import { Badge, Button, Card, EmptyState, inputCls, StatusBadge, TableWrap, td, 
 import { todayISO } from '../../lib/dates';
 import { WorkerModal } from './WorkerModal';
 
-export function RosterPanel({ department }: { department: Department }) {
+export function RosterPanel({ department, user }: { department: Department; user: SessionUser }) {
   const employees = useApp((s) => s.employees);
   const requests = useApp((s) => s.requests);
   const [modalOpen, setModalOpen] = useState(false);
@@ -47,7 +48,7 @@ export function RosterPanel({ department }: { department: Department }) {
           </tbody>
         </TableWrap>
       )}
-      <WorkerModal open={modalOpen} onClose={() => setModalOpen(false)} department={department} editing={editing} />
+      <WorkerModal open={modalOpen} onClose={() => setModalOpen(false)} department={department} editing={editing} user={user} />
     </Card>
   );
 }

@@ -1,0 +1,206 @@
+// ---------------------------------------------------------------------------
+// Autenticazione e autorizzazione
+// - password: scrypt con salt casuale (node:crypto), confronto a tempo costante
+// - sessioni: token casuale in cookie HttpOnly; nel DB solo l'hash SHA-256
+// - perimetro dati: ogni ruolo riceve solo lo snapshot che può vedere
+// ---------------------------------------------------------------------------
+import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
+import type { Request, Response } from 'express';
+import type { Snapshot } from '../src/domain/api';
+import { canAccessDepartment, type SessionUser } from '../src/domain/permissions';
+import { departmentAbsenteeism } from '../src/domain/rules';
+import type { DepartmentId, Employee } from '../src/domain/types';
+import { repo, type AppData, type Db, type UserRecord } from './db';
+
+export const SESSION_COOKIE = 'wsp_session';
+export const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+export const DEMO_PASSWORD = 'demo1234';
+
+// ------------------------------------------------------------------ password
+const SCRYPT = { N: 16384, r: 8, p: 1, keylen: 32 };
+
+export function hashPassword(password: string): string {
+  const salt = randomBytes(16);
+  const hash = scryptSync(password, salt, SCRYPT.keylen, { N: SCRYPT.N, r: SCRYPT.r, p: SCRYPT.p });
+  return `scrypt$${SCRYPT.N}$${SCRYPT.r}$${SCRYPT.p}$${salt.toString('base64')}$${hash.toString('base64')}`;
+}
+
+export function verifyPassword(password: string, stored: string): boolean {
+  const [alg, n, r, p, saltB64, hashB64] = stored.split('$');
+  if (alg !== 'scrypt' || !saltB64 || !hashB64) return false;
+  const expected = Buffer.from(hashB64, 'base64');
+  const actual = scryptSync(password, Buffer.from(saltB64, 'base64'), expected.length, { N: Number(n), r: Number(r), p: Number(p) });
+  return actual.length === expected.length && timingSafeEqual(actual, expected);
+}
+
+/** Hash fittizio: il login di utenti inesistenti costa quanto quello di utenti reali */
+let dummyHash: string | undefined;
+export const burnPasswordCheck = (password: string) => verifyPassword(password, (dummyHash ??= hashPassword('workshift-dummy')));
+
+// ------------------------------------------------------------------ sessioni
+const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
+
+export const toSessionUser = (u: UserRecord): SessionUser => ({
+  id: u.id,
+  username: u.username,
+  displayName: u.displayName,
+  role: u.role,
+  employeeId: u.employeeId,
+  department: u.department,
+});
+
+export function createSession(db: Db, userId: string, now: Date): { token: string; expires: Date } {
+  const token = randomBytes(32).toString('base64url');
+  const expires = new Date(now.getTime() + SESSION_TTL_MS);
+  repo.purgeExpiredSessions(db, now.toISOString());
+  repo.insertSession(db, sha256(token), userId, now.toISOString(), expires.toISOString());
+  return { token, expires };
+}
+
+export const readSessionToken = (req: Request): string | undefined => {
+  const header = req.headers.cookie;
+  if (!header) return undefined;
+  for (const part of header.split(';')) {
+    const [k, ...v] = part.trim().split('=');
+    if (k === SESSION_COOKIE) return decodeURIComponent(v.join('='));
+  }
+  return undefined;
+};
+
+export const sessionUser = (db: Db, token: string | undefined, now: Date): UserRecord | undefined =>
+  token ? repo.sessionUser(db, sha256(token), now.toISOString()) : undefined;
+
+export const destroySession = (db: Db, token: string) => repo.deleteSession(db, sha256(token));
+
+const isHttps = (req: Request) => req.secure || req.headers['x-forwarded-proto'] === 'https';
+
+export function setSessionCookie(req: Request, res: Response, token: string, expires: Date) {
+  res.cookie(SESSION_COOKIE, token, { httpOnly: true, sameSite: 'lax', secure: isHttps(req), path: '/', expires });
+}
+
+export function clearSessionCookie(req: Request, res: Response) {
+  res.clearCookie(SESSION_COOKIE, { httpOnly: true, sameSite: 'lax', secure: isHttps(req), path: '/' });
+}
+
+// ------------------------------------------------------------------ protezione brute force
+/** Max 5 tentativi falliti per utente+IP ogni 15 minuti */
+export class LoginLimiter {
+  private attempts = new Map<string, { count: number; first: number }>();
+  constructor(
+    private max = 5,
+    private windowMs = 15 * 60 * 1000,
+  ) {}
+  /** Secondi di attesa residui (0 = può riprovare) */
+  retryAfter(key: string, now: number): number {
+    const a = this.attempts.get(key);
+    if (!a) return 0;
+    if (now - a.first > this.windowMs) {
+      this.attempts.delete(key);
+      return 0;
+    }
+    return a.count >= this.max ? Math.ceil((a.first + this.windowMs - now) / 1000) : 0;
+  }
+  fail(key: string, now: number) {
+    const a = this.attempts.get(key);
+    if (!a || now - a.first > this.windowMs) this.attempts.set(key, { count: 1, first: now });
+    else a.count++;
+  }
+  reset(key: string) {
+    this.attempts.delete(key);
+  }
+}
+
+// ------------------------------------------------------------------ account demo
+const DEPT_SLUG: Record<DepartmentId, string> = {
+  'PRESSE HF+TAGLIO': 'presse',
+  'LASER CUTTING+ SHOT BLASTING': 'laser',
+  "QUALITA'": 'qualita',
+  MANUTENZIONE: 'manutenzione',
+  'WELDING LINE': 'welding',
+  OFFICE: 'office',
+};
+
+export interface DemoAccount {
+  username: string;
+  role: UserRecord['role'];
+  displayName: string;
+  detail: string;
+}
+
+/** Crea un account per ogni lavoratore, un caporeparto per reparto e un account HR (password condivisa demo) */
+export function seedDemoUsers(db: Db, now: Date): DemoAccount[] {
+  const hash = hashPassword(DEMO_PASSWORD); // un solo hash: è un ambiente demo
+  const createdAt = now.toISOString();
+  const accounts: DemoAccount[] = [];
+  const add = (u: Omit<UserRecord, 'passwordHash' | 'active' | 'createdAt'>, detail: string) => {
+    repo.insertUser(db, { ...u, passwordHash: hash, active: true, createdAt });
+    accounts.push({ username: u.username, role: u.role, displayName: u.displayName, detail });
+  };
+  add({ id: 'u-hr-admin', username: 'hr.admin', displayName: 'Ufficio HR', role: 'HR' }, 'Accesso completo');
+  for (const d of repo.departments(db))
+    add({ id: `u-capo-${DEPT_SLUG[d.id]}`, username: `capo.${DEPT_SLUG[d.id]}`, displayName: d.lead, role: 'CAPOREPARTO', department: d.id }, d.id);
+  for (const e of repo.employees(db))
+    add({ id: `u-${e.id}`, username: e.code.toLowerCase(), displayName: e.name, role: 'DIPENDENTE', employeeId: e.id }, `${e.name} · ${e.department}`);
+  return accounts;
+}
+
+export const demoAccountList = (db: Db): DemoAccount[] =>
+  repo
+    .users(db)
+    .filter((u) => u.active)
+    .map((u) => ({
+      username: u.username,
+      role: u.role,
+      displayName: u.displayName,
+      detail: u.role === 'HR' ? 'Accesso completo' : u.role === 'CAPOREPARTO' ? (u.department ?? '') : u.displayName,
+    }));
+
+/** Crea l'amministratore HR iniziale (installazioni reali, database vuoto) */
+export function createInitialAdmin(db: Db, username: string, password: string, now: Date) {
+  repo.insertUser(db, {
+    id: `u-${randomUUID()}`,
+    username,
+    displayName: 'Amministratore HR',
+    passwordHash: hashPassword(password),
+    role: 'HR',
+    active: true,
+    createdAt: now.toISOString(),
+  });
+}
+
+// ------------------------------------------------------------------ perimetro dati
+/**
+ * Riduce lo snapshot a ciò che l'utente può vedere:
+ * HR tutto · Caporeparto solo il proprio reparto · Dipendente solo i propri dati.
+ * Le statistiche di assenteismo sono calcolate sui dati completi (senza esporre i singoli).
+ */
+export function scopeSnapshot(data: AppData, version: number, user: SessionUser, today: string): Snapshot {
+  const absenteeism = Object.fromEntries(
+    data.departments.map((d) => [d.id, departmentAbsenteeism(d, data.employees, data.requests, today)]),
+  ) as Snapshot['stats']['absenteeism'];
+
+  if (user.role === 'HR') return { version, ...data, stats: { absenteeism } };
+
+  const visible = (e: Employee) =>
+    user.role === 'DIPENDENTE' ? e.id === user.employeeId : canAccessDepartment(user, e.department);
+  const employees = data.employees.filter(visible);
+  const ids = new Set(employees.map((e) => e.id));
+  const deptIds = new Set(employees.map((e) => e.department));
+  if (user.department) deptIds.add(user.department);
+  const pick = <T>(rec: Record<string, T>, keyOf: (k: string) => string) =>
+    Object.fromEntries(Object.entries(rec).filter(([k]) => ids.has(keyOf(k))));
+  const byEmployeeKey = (k: string) => k.split('|')[0] ?? '';
+
+  return {
+    version,
+    departments: data.departments.filter((d) => deptIds.has(d.id)),
+    employees,
+    requests: data.requests.filter((r) => ids.has(r.employeeId)),
+    justifications: data.justifications.filter((j) => ids.has(j.employeeId)),
+    attendance: pick(data.attendance, byEmployeeKey),
+    shifts: pick(data.shifts, (k) => k),
+    overtimeDecisions: pick(data.overtimeDecisions, byEmployeeKey),
+    scans: data.scans.filter((s) => ids.has(s.employeeId)),
+    stats: { absenteeism: Object.fromEntries(Object.entries(absenteeism).filter(([d]) => deptIds.has(d as DepartmentId))) as Snapshot['stats']['absenteeism'] },
+  };
+}

@@ -1,31 +1,29 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api, ApiError } from '../../api/client';
 import { downloadBlob } from '../../lib/download';
-import { computeHrKpis, departmentAbsenteeism } from '../../domain/rules';
+import { computeHrKpis } from '../../domain/rules';
 import { DEPARTMENT_IDS, type DepartmentId } from '../../domain/types';
 import { useApp } from '../../store/appStore';
 import { toast } from '../../store/toastStore';
 import { Button, Card, cx, EmptyState, inputCls, StatTile, TableWrap, td, th } from '../../components/ui/primitives';
-import { todayISO } from '../../lib/dates';
 import { ABSENCE_THRESHOLD } from '../../domain/constants';
 
 const fmt = (n: number, d = 1) => n.toLocaleString('it-IT', { maximumFractionDigits: d });
 
 export function HrPayrollPanel({ deptId }: { deptId: DepartmentId }) {
   const employees = useApp((s) => s.employees);
-  const departments = useApp((s) => s.departments);
-  const requests = useApp((s) => s.requests);
+  const absenteeism = useApp((s) => s.stats.absenteeism);
   const [filter, setFilter] = useState<DepartmentId | 'ALL'>(deptId);
   useEffect(() => setFilter(deptId), [deptId]);
 
   const kpis = useMemo(() => computeHrKpis(employees, filter), [employees, filter]);
+  // presenze live: statistiche di assenteismo calcolate dal server
   const liveHeadcount = useMemo(() => {
-    const ds = filter === 'ALL' ? departments : departments.filter((d) => d.id === filter);
-    const snaps = ds.map((d) => departmentAbsenteeism(d, employees, requests, todayISO()));
-    const absent = snaps.reduce((s, x) => s + x.absent, 0);
-    const total = snaps.reduce((s, x) => s + x.total, 0);
+    const snaps = Object.entries(absenteeism).filter(([d]) => filter === 'ALL' || d === filter).map(([, s]) => s);
+    const absent = snaps.reduce((s, x) => s + (x?.absent ?? 0), 0);
+    const total = snaps.reduce((s, x) => s + (x?.total ?? 0), 0);
     return total ? (absent / total) * 100 : 0;
-  }, [filter, departments, employees, requests]);
+  }, [filter, absenteeism]);
 
   // L'export è generato dal server sui dati del database
   const exportFile = async (format: 'csv' | 'json') => {

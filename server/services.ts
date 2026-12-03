@@ -1,10 +1,15 @@
 // ---------------------------------------------------------------------------
 // Servizi applicativi: unico punto in cui lo stato viene modificato.
-// Ogni operazione gira in una transazione SQLite e riusa le regole pure di src/domain.
+// Ogni operazione riceve l'utente che la esegue (actor), verifica permessi e
+// perimetro, gira in una transazione SQLite e riusa le regole pure di src/domain.
 // ---------------------------------------------------------------------------
+import { randomUUID } from 'node:crypto';
 import { BALANCE_FOR_LEAVE, SHIFTS } from '../src/domain/constants';
+import { can, canAccessDepartment, canActOnEmployee, type Capability, type SessionUser } from '../src/domain/permissions';
 import { checkAbsenceThreshold, detectOvertime, leaveHours } from '../src/domain/rules';
 import type {
+  ChangePasswordInput,
+  CreateUserInput,
   EmployeeInput,
   JustificationInput,
   LeaveDecisionInput,
@@ -12,10 +17,13 @@ import type {
   Notice,
   ScanInput,
   ShiftInput,
+  UpdateUserInput,
+  UserAccount,
 } from '../src/domain/api';
-import type { AttendanceRecord, Employee, Justification, LeaveRequest, OvertimeDecision, ScanEvent, WeekPlan } from '../src/domain/types';
+import type { AttendanceRecord, DepartmentId, Employee, Justification, LeaveRequest, OvertimeDecision, ScanEvent, WeekPlan } from '../src/domain/types';
 import { nowHHMM, rangesOverlap, toISODate, uid } from '../src/lib/dates';
-import { repo, transaction, type Db } from './db';
+import { hashPassword, verifyPassword } from './auth';
+import { repo, transaction, type Db, type UserRecord } from './db';
 
 export type Clock = () => Date;
 
@@ -36,6 +44,27 @@ export interface ServiceResult<T = unknown> {
 }
 
 const notFound = (what: string) => new AppError(404, `${what} non trovato`);
+const forbidden = (detail = 'Il tuo profilo non è abilitato a questa funzione.') => new AppError(403, 'Operazione non consentita', detail);
+
+/** Campi di busta paga: modificabili solo da HR */
+const PAYROLL_DEFAULTS = {
+  monthlyHours: 168,
+  sicknessHours: 0,
+  otherAbsenceHours: 0,
+  overtimeHours: 0,
+  balances: { vacationHours: 160, rolHours: 72, law104Hours: 0 },
+};
+
+export const toAccount = (u: UserRecord): UserAccount => ({
+  id: u.id,
+  username: u.username,
+  displayName: u.displayName,
+  role: u.role,
+  employeeId: u.employeeId,
+  department: u.department,
+  active: u.active,
+  createdAt: u.createdAt,
+});
 
 export function createServices(db: Db, clock: Clock) {
   const today = () => toISODate(clock());
@@ -46,11 +75,21 @@ export function createServices(db: Db, clock: Clock) {
     if (!e) throw notFound('Lavoratore');
     return e;
   };
+  const requireCap = (actor: SessionUser, cap: Capability) => {
+    if (!can(actor, cap)) throw forbidden();
+  };
+  const requireEmployee = (actor: SessionUser, e: Employee) => {
+    if (!canActOnEmployee(actor, e)) throw forbidden('Il lavoratore non rientra nel tuo perimetro.');
+  };
+  const requireDepartment = (actor: SessionUser, dept: DepartmentId) => {
+    if (!canAccessDepartment(actor, dept)) throw forbidden('Il reparto non rientra nel tuo perimetro.');
+  };
 
   return {
-    submitLeave(input: LeaveInput): ServiceResult<LeaveRequest> {
+    submitLeave(actor: SessionUser, input: LeaveInput): ServiceResult<LeaveRequest> {
       return transaction(db, () => {
         const employee = getEmployee(input.employeeId);
+        requireEmployee(actor, employee);
         const dept = repo.department(db, employee.department);
         if (!dept) throw notFound('Reparto');
         if (input.endDate < input.startDate)
@@ -78,7 +117,7 @@ export function createServices(db: Db, clock: Clock) {
           hours: 0, // nessuna ora in busta paga finché non approvata
         };
         repo.insertRequest(db, request);
-        repo.audit(db, check.allowed ? 'leave.submitted' : 'leave.auto_rejected', { id: request.id, employeeId: employee.id, projectedPercent: check.projectedPercent }, now);
+        repo.audit(db, check.allowed ? 'leave.submitted' : 'leave.auto_rejected', { id: request.id, employeeId: employee.id, projectedPercent: check.projectedPercent }, now, actor.id);
         return {
           result: request,
           notice: check.allowed
@@ -88,15 +127,17 @@ export function createServices(db: Db, clock: Clock) {
       });
     },
 
-    decideLeave(id: string, input: LeaveDecisionInput): ServiceResult<LeaveRequest> {
+    decideLeave(actor: SessionUser, id: string, input: LeaveDecisionInput): ServiceResult<LeaveRequest> {
       return transaction(db, () => {
+        requireCap(actor, 'leave.decide');
         const req = repo.request(db, id);
         if (!req) throw notFound('Richiesta');
+        requireDepartment(actor, req.department);
         if (req.status !== 'In attesa') throw new AppError(409, 'Richiesta già decisa', `Stato attuale: ${req.status}.`);
         const now = nowIso();
         if (input.decision === 'Rifiutato') {
-          repo.decideRequest(db, id, 'Rifiutato', now, 0, input.reason?.trim() || 'Rifiutata dal Manager');
-          repo.audit(db, 'leave.rejected', { id }, now);
+          repo.decideRequest(db, id, 'Rifiutato', now, 0, input.reason?.trim() || `Rifiutata da ${actor.displayName}`);
+          repo.audit(db, 'leave.rejected', { id }, now, actor.id);
           return { result: repo.request(db, id), notice: { kind: 'info', title: 'Richiesta rifiutata' } };
         }
         const employee = getEmployee(req.employeeId);
@@ -105,16 +146,15 @@ export function createServices(db: Db, clock: Clock) {
         if (balanceKey && employee.balances[balanceKey] < hours)
           throw new AppError(422, 'Saldo insufficiente', `${employee.name} ha ${employee.balances[balanceKey]}h di ${req.type}, servono ${hours}h.`);
         const coversToday = rangesOverlap(req.startDate, req.endDate, today(), today());
-        const updated: Employee = {
+        repo.upsertEmployee(db, {
           ...employee,
           sicknessHours: req.type === 'Malattia' ? employee.sicknessHours + hours : employee.sicknessHours,
           otherAbsenceHours: req.type !== 'Malattia' ? employee.otherAbsenceHours + hours : employee.otherAbsenceHours,
           balances: balanceKey ? { ...employee.balances, [balanceKey]: employee.balances[balanceKey] - hours } : employee.balances,
           status: coversToday ? (req.type === 'Malattia' ? 'Malattia' : 'Assente / Permesso') : employee.status,
-        };
-        repo.upsertEmployee(db, updated);
+        });
         repo.decideRequest(db, id, 'Approvato', now, hours);
-        repo.audit(db, 'leave.approved', { id, hours }, now);
+        repo.audit(db, 'leave.approved', { id, hours }, now, actor.id);
         return {
           result: repo.request(db, id),
           notice: { kind: 'success', title: 'Richiesta approvata', message: `${hours}h di ${req.type} registrate in busta paga.` },
@@ -122,9 +162,10 @@ export function createServices(db: Db, clock: Clock) {
       });
     },
 
-    submitJustification(input: JustificationInput): ServiceResult<Justification> {
+    submitJustification(actor: SessionUser, input: JustificationInput): ServiceResult<Justification> {
       return transaction(db, () => {
         const employee = getEmployee(input.employeeId);
+        requireEmployee(actor, employee);
         const dup = repo
           .justifications(db)
           .find((j) => j.employeeId === employee.id && j.date === input.date && j.anomaly === input.anomaly && j.status !== 'Rifiutato');
@@ -142,15 +183,17 @@ export function createServices(db: Db, clock: Clock) {
           createdAt: nowIso(),
         };
         repo.insertJustification(db, j);
-        repo.audit(db, 'justification.submitted', { id: j.id }, j.createdAt);
+        repo.audit(db, 'justification.submitted', { id: j.id }, j.createdAt, actor.id);
         return { result: j, notice: { kind: 'success', title: 'Giustificativa inviata', message: 'Il caporeparto riceverà la richiesta di sanatoria.' } };
       });
     },
 
-    decideJustification(id: string, decision: 'Approvato' | 'Rifiutato'): ServiceResult<Justification> {
+    decideJustification(actor: SessionUser, id: string, decision: 'Approvato' | 'Rifiutato'): ServiceResult<Justification> {
       return transaction(db, () => {
+        requireCap(actor, 'justification.decide');
         const j = repo.justification(db, id);
         if (!j) throw notFound('Giustificativa');
+        requireDepartment(actor, j.department);
         if (j.status !== 'In attesa') throw new AppError(409, 'Giustificativa già decisa', `Stato attuale: ${j.status}.`);
         const now = nowIso();
         if (decision === 'Approvato') {
@@ -162,7 +205,7 @@ export function createServices(db: Db, clock: Clock) {
           });
         }
         repo.decideJustification(db, id, decision, now);
-        repo.audit(db, `justification.${decision === 'Approvato' ? 'approved' : 'rejected'}`, { id }, now);
+        repo.audit(db, `justification.${decision === 'Approvato' ? 'approved' : 'rejected'}`, { id }, now, actor.id);
         return {
           result: repo.justification(db, id),
           notice:
@@ -173,8 +216,9 @@ export function createServices(db: Db, clock: Clock) {
       });
     },
 
-    registerScan(input: ScanInput): ServiceResult<AttendanceRecord> {
+    registerScan(actor: SessionUser, input: ScanInput): ServiceResult<AttendanceRecord> {
       return transaction(db, () => {
+        requireCap(actor, 'scans.manage');
         const employee = getEmployee(input.employeeId);
         const now = clock();
         const date = toISODate(now);
@@ -187,41 +231,51 @@ export function createServices(db: Db, clock: Clock) {
           notice = {
             kind: 'success',
             title: 'Timbratura acquisita',
-            message: rec.turnstileIn ? `Uscita tornello registrata alle ${time}` : `1° Check — Ingresso tornello alle ${time}`,
+            message: `${employee.name}: ${rec.turnstileIn ? `uscita tornello alle ${time}` : `1° Check — ingresso tornello alle ${time}`}`,
           };
         } else {
           const station = input.station || employee.station;
           next = { ...rec, totemIn: time, totemStation: station };
           notice = rec.turnstileIn
-            ? { kind: 'success', title: 'Timbratura acquisita', message: `2° Check — Totem ${station} alle ${time}` }
-            : { kind: 'warning', title: 'Doppio check incompleto', message: `Check totem ${station} alle ${time} senza ingresso al tornello: verrà segnalata un'anomalia.` };
+            ? { kind: 'success', title: 'Timbratura acquisita', message: `${employee.name}: 2° Check — totem ${station} alle ${time}` }
+            : { kind: 'warning', title: 'Doppio check incompleto', message: `${employee.name}: check totem ${station} alle ${time} senza ingresso al tornello, verrà segnalata un'anomalia.` };
         }
         repo.upsertAttendance(db, next);
         const scan: ScanEvent = {
           id: uid('scan'),
           employeeId: employee.id,
           target: input.target,
-          station: next.totemStation && input.target === 'TOTEM' ? next.totemStation : 'TORNELLO-INGRESSO',
+          station: input.target === 'TOTEM' && next.totemStation ? next.totemStation : 'TORNELLO-INGRESSO',
           at: now.toISOString(),
           token: input.token,
         };
         repo.insertScan(db, scan);
         if (input.target === 'TOTEM' && employee.status === 'In Servizio') repo.upsertEmployee(db, { ...employee, status: 'In Turno' });
+        repo.audit(db, 'scan.registered', { employeeId: employee.id, target: input.target }, scan.at, actor.id);
         return { result: next, notice };
       });
     },
 
-    upsertEmployee(input: EmployeeInput): ServiceResult<Employee> {
+    upsertEmployee(actor: SessionUser, input: EmployeeInput): ServiceResult<Employee> {
       return transaction(db, () => {
+        requireCap(actor, 'roster.manage');
         const code = input.code.trim().toUpperCase();
         const name = input.name.trim();
         const existing = input.id ? repo.employee(db, input.id) : undefined;
         if (input.id && !existing) throw notFound('Lavoratore');
+        if (existing) requireDepartment(actor, existing.department);
+        requireDepartment(actor, input.department);
         const clash = repo.employees(db).find((e) => e.code === code && e.id !== existing?.id);
         if (clash) throw new AppError(409, 'Matricola duplicata', `${code} è già assegnata a ${clash.name}.`);
         if (!repo.department(db, input.department)) throw notFound('Reparto');
 
-        const employee: Employee = { ...input, code, name, id: existing?.id ?? code.toLowerCase() };
+        // i dati di busta paga restano di competenza HR
+        const payroll = can(actor, 'payroll.edit')
+          ? { monthlyHours: input.monthlyHours, sicknessHours: input.sicknessHours, otherAbsenceHours: input.otherAbsenceHours, overtimeHours: input.overtimeHours, balances: input.balances }
+          : existing
+            ? { monthlyHours: existing.monthlyHours, sicknessHours: existing.sicknessHours, otherAbsenceHours: existing.otherAbsenceHours, overtimeHours: existing.overtimeHours, balances: existing.balances }
+            : PAYROLL_DEFAULTS;
+        const employee: Employee = { ...input, ...payroll, code, name, id: existing?.id ?? code.toLowerCase() };
         repo.upsertEmployee(db, employee);
         if (!existing) {
           const plan: WeekPlan = { Lun: 'G', Mar: 'G', Mer: 'G', Gio: 'G', Ven: 'G', Sab: 'R', Dom: 'R' };
@@ -231,11 +285,13 @@ export function createServices(db: Db, clock: Clock) {
           repo.moveEmployeeRequests(db, employee.id, employee.department);
           repo.moveEmployeeJustifications(db, employee.id, employee.department);
         }
+        // il nome dell'account segue l'anagrafica
+        for (const u of repo.users(db)) if (u.employeeId === employee.id && u.displayName !== name) repo.updateUserProfile(db, u.id, name, u.department);
         // la forza lavoro dichiarata non può essere inferiore al personale censito
         const count = repo.employees(db).filter((e) => e.department === employee.department).length;
         const dept = repo.department(db, employee.department);
         if (dept && count > dept.totalEmployees) repo.setDepartmentTotal(db, dept.id, count);
-        repo.audit(db, existing ? 'employee.updated' : 'employee.created', { id: employee.id, code }, nowIso());
+        repo.audit(db, existing ? 'employee.updated' : 'employee.created', { id: employee.id, code }, nowIso(), actor.id);
         return {
           result: employee,
           notice: { kind: 'success', title: existing ? 'Lavoratore aggiornato' : 'Lavoratore aggiunto', message: `${name} (${code}) — ${employee.department}` },
@@ -243,28 +299,31 @@ export function createServices(db: Db, clock: Clock) {
       });
     },
 
-    setShift(input: ShiftInput): ServiceResult {
+    setShift(actor: SessionUser, input: ShiftInput): ServiceResult {
       return transaction(db, () => {
-        getEmployee(input.employeeId);
+        requireCap(actor, 'shifts.manage');
+        requireEmployee(actor, getEmployee(input.employeeId));
         repo.setShift(db, input.employeeId, input.day, input.code);
-        repo.audit(db, 'shift.set', { ...input }, nowIso());
+        repo.audit(db, 'shift.set', { ...input }, nowIso(), actor.id);
         return { notice: { kind: 'success', title: 'Turno aggiornato', message: `${input.day}: ${SHIFTS[input.code].label}` } };
       });
     },
 
-    decideOvertime(key: string, decision: 'Approvato' | 'Rifiutato'): ServiceResult<{ key: string; status: OvertimeDecision }> {
+    decideOvertime(actor: SessionUser, key: string, decision: 'Approvato' | 'Rifiutato'): ServiceResult<{ key: string; status: OvertimeDecision }> {
       return transaction(db, () => {
+        requireCap(actor, 'overtime.decide');
         const prev = repo.overtimeDecisionHours(db, key);
         const prevStatus = prev?.status ?? 'In attesa';
-        if (prevStatus === decision) throw new AppError(409, `Straordinario già ${decision.toLowerCase()}`);
         const entry = detectOvertime(repo.employees(db), repo.attendance(db), repo.shifts(db), repo.overtimeDecisions(db)).find((o) => o.key === key);
         if (!entry) throw notFound('Straordinario');
+        requireDepartment(actor, entry.department);
+        if (prevStatus === decision) throw new AppError(409, `Straordinario già ${decision.toLowerCase()}`);
         const employee = getEmployee(entry.employeeId);
         // le ore entrano in busta paga solo con l'approvazione e si stornano (stesse ore) se la decisione viene ribaltata
         const delta = decision === 'Approvato' ? entry.extraHours : prevStatus === 'Approvato' ? -(prev?.hours ?? entry.extraHours) : 0;
         repo.upsertEmployee(db, { ...employee, overtimeHours: Math.max(0, employee.overtimeHours + delta) });
         repo.setOvertimeDecision(db, key, decision, decision === 'Approvato' ? entry.extraHours : 0, nowIso());
-        repo.audit(db, `overtime.${decision === 'Approvato' ? 'approved' : 'rejected'}`, { key, delta }, nowIso());
+        repo.audit(db, `overtime.${decision === 'Approvato' ? 'approved' : 'rejected'}`, { key, delta }, nowIso(), actor.id);
         return {
           result: { key, status: decision },
           notice:
@@ -272,6 +331,77 @@ export function createServices(db: Db, clock: Clock) {
               ? { kind: 'success', title: 'Straordinario approvato', message: `+${entry.extraHours}h pagabili in busta paga.` }
               : { kind: 'info', title: 'Straordinario rifiutato', message: delta < 0 ? `Stornate ${-delta}h.` : undefined },
         };
+      });
+    },
+
+    // ------------------------------------------------------------------ account
+    listUsers(actor: SessionUser): UserAccount[] {
+      requireCap(actor, 'users.manage');
+      return repo.users(db).map(toAccount);
+    },
+
+    createUser(actor: SessionUser, input: CreateUserInput): ServiceResult<UserAccount> {
+      return transaction(db, () => {
+        requireCap(actor, 'users.manage');
+        if (repo.userByUsername(db, input.username)) throw new AppError(409, 'Nome utente già in uso', input.username);
+        let displayName = input.displayName.trim();
+        if (input.role === 'DIPENDENTE') {
+          const e = getEmployee(input.employeeId ?? '');
+          if (repo.users(db).some((u) => u.employeeId === e.id)) throw new AppError(409, 'Account già presente', `${e.name} ha già un accesso.`);
+          displayName ||= e.name;
+        }
+        if (input.role === 'CAPOREPARTO' && !repo.department(db, input.department ?? '')) throw notFound('Reparto');
+        const user: UserRecord = {
+          id: `u-${randomUUID()}`,
+          username: input.username,
+          displayName: displayName || input.username,
+          passwordHash: hashPassword(input.password),
+          role: input.role,
+          employeeId: input.role === 'DIPENDENTE' ? input.employeeId : undefined,
+          department: input.role === 'CAPOREPARTO' ? input.department : undefined,
+          active: true,
+          createdAt: nowIso(),
+        };
+        repo.insertUser(db, user);
+        repo.audit(db, 'user.created', { id: user.id, username: user.username, role: user.role }, user.createdAt, actor.id);
+        return { result: toAccount(user), notice: { kind: 'success', title: 'Accesso creato', message: `${user.username} (${user.role})` } };
+      });
+    },
+
+    updateUser(actor: SessionUser, id: string, input: UpdateUserInput): ServiceResult<UserAccount> {
+      return transaction(db, () => {
+        requireCap(actor, 'users.manage');
+        const user = repo.user(db, id);
+        if (!user) throw notFound('Utente');
+        if (input.active === false && user.id === actor.id) throw new AppError(409, 'Non puoi disattivare il tuo account');
+        const messages: string[] = [];
+        if (input.active !== undefined && input.active !== user.active) {
+          repo.setUserActive(db, id, input.active);
+          if (!input.active) repo.deleteUserSessions(db, id);
+          messages.push(input.active ? 'account riattivato' : 'account disattivato');
+        }
+        if (input.password) {
+          repo.setUserPassword(db, id, hashPassword(input.password));
+          if (id !== actor.id) repo.deleteUserSessions(db, id);
+          messages.push('password reimpostata');
+        }
+        repo.audit(db, 'user.updated', { id, active: input.active, passwordReset: !!input.password }, nowIso(), actor.id);
+        return {
+          result: toAccount(repo.user(db, id) as UserRecord),
+          notice: { kind: 'success', title: `Account ${user.username} aggiornato`, message: messages.join(', ') || 'Nessuna modifica' },
+        };
+      });
+    },
+
+    changeOwnPassword(actor: SessionUser, input: ChangePasswordInput): ServiceResult {
+      return transaction(db, () => {
+        const user = repo.user(db, actor.id);
+        if (!user || !verifyPassword(input.currentPassword, user.passwordHash))
+          throw new AppError(400, 'Password attuale errata');
+        if (input.currentPassword === input.newPassword) throw new AppError(400, 'La nuova password deve essere diversa da quella attuale');
+        repo.setUserPassword(db, user.id, hashPassword(input.newPassword));
+        repo.audit(db, 'user.password_changed', { id: user.id }, nowIso(), actor.id);
+        return { notice: { kind: 'success', title: 'Password aggiornata' } };
       });
     },
   };

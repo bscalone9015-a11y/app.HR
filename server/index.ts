@@ -1,9 +1,10 @@
 // Avvio del server WorkShift Pro (API + client in produzione)
 import { resolve } from 'node:path';
-import { buildSeed } from '../src/domain/seed';
+import { buildSeed, SEED_DEPARTMENTS } from '../src/domain/seed';
 import { toISODate } from '../src/lib/dates';
 import { createApp } from './app';
-import { openDatabase, repo, seedDatabase } from './db';
+import { createInitialAdmin, seedDemoUsers } from './auth';
+import { openDatabase, repo, seedDatabase, seedDepartments } from './db';
 
 // Orari di timbratura e "oggi" seguono il fuso dello stabilimento
 process.env.TZ = process.env.APP_TIMEZONE || process.env.TZ || 'Europe/Rome';
@@ -11,17 +12,43 @@ process.env.TZ = process.env.APP_TIMEZONE || process.env.TZ || 'Europe/Rome';
 const port = Number(process.env.PORT || 3001);
 const dbPath = resolve(process.env.DATABASE_PATH || 'data/workshift.db');
 const production = process.env.NODE_ENV === 'production';
-const allowReset = process.env.ALLOW_DEMO_RESET ? process.env.ALLOW_DEMO_RESET === 'true' : !production;
+// Modalità demo: dati e account di prova (password condivisa). Disattivata di default in produzione.
+const demo = process.env.DEMO_MODE ? process.env.DEMO_MODE === 'true' : !production;
 
 const db = openDatabase(dbPath);
+const now = new Date();
+
 if (repo.isEmpty(db)) {
-  seedDatabase(db, buildSeed(toISODate(new Date())));
-  console.log('[db] database vuoto: caricati i dati demo');
+  if (demo) {
+    seedDatabase(db, buildSeed(toISODate(now)));
+    console.log('[db] database vuoto: caricati i dati demo');
+  } else {
+    seedDepartments(db, SEED_DEPARTMENTS);
+    console.log('[db] database vuoto: creati i 6 reparti');
+  }
 }
 
-const app = createApp({ db, allowReset, staticDir: production ? resolve('dist') : undefined });
+if (repo.userCount(db) === 0) {
+  const { ADMIN_USERNAME, ADMIN_PASSWORD } = process.env;
+  if (ADMIN_USERNAME && ADMIN_PASSWORD) {
+    if (ADMIN_PASSWORD.length < 12) {
+      console.error('[auth] ADMIN_PASSWORD deve avere almeno 12 caratteri');
+      process.exit(1);
+    }
+    createInitialAdmin(db, ADMIN_USERNAME.trim().toLowerCase(), ADMIN_PASSWORD, now);
+    console.log(`[auth] creato l'amministratore HR "${ADMIN_USERNAME}"`);
+  } else if (demo) {
+    const accounts = seedDemoUsers(db, now);
+    console.log(`[auth] creati ${accounts.length} account demo (password: demo1234) — es. hr.admin, capo.presse, emp-89421`);
+  } else {
+    console.error('[auth] nessun utente: imposta ADMIN_USERNAME e ADMIN_PASSWORD per creare il primo account HR');
+    process.exit(1);
+  }
+}
+
+const app = createApp({ db, demo, staticDir: production ? resolve('dist') : undefined });
 const server = app.listen(port, () => {
-  console.log(`[server] WorkShift Pro API su http://localhost:${port} — db: ${dbPath} — TZ ${process.env.TZ}`);
+  console.log(`[server] WorkShift Pro su http://localhost:${port} — db: ${dbPath} — TZ ${process.env.TZ}${demo ? ' — MODALITÀ DEMO' : ''}`);
 });
 
 const shutdown = () => {

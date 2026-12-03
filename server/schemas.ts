@@ -1,6 +1,7 @@
 // Validazione degli input HTTP: nessun dato raggiunge i servizi senza passare da qui
 import { z } from 'zod';
 import { CERTIFICATIONS } from '../src/domain/constants';
+import { ROLES } from '../src/domain/permissions';
 import {
   DEPARTMENT_IDS,
   EMPLOYEE_STATUSES,
@@ -74,6 +75,37 @@ export const shiftSchema = z.object({
 export const hrFilterSchema = z.object({
   department: z.union([z.literal('ALL'), z.enum(DEPARTMENT_IDS)]).default('ALL'),
 });
+
+// ------------------------------------------------------------------ autenticazione e account
+const password = z.string().min(8, 'La password deve avere almeno 8 caratteri').max(128);
+const username = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .pipe(z.string().regex(/^[a-z0-9._-]{3,40}$/, 'Nome utente: 3-40 caratteri tra lettere, numeri, punto, trattino'));
+
+export const loginSchema = z.object({
+  username: z.string().trim().toLowerCase().max(64),
+  password: z.string().max(128),
+});
+
+export const changePasswordSchema = z.object({ currentPassword: z.string().max(128), newPassword: password });
+
+export const createUserSchema = z
+  .object({
+    username,
+    displayName: z.string().trim().max(120).default(''),
+    password,
+    role: z.enum(ROLES),
+    employeeId: id.optional(),
+    department: z.enum(DEPARTMENT_IDS).optional(),
+  })
+  .refine((u) => u.role !== 'DIPENDENTE' || !!u.employeeId, { message: 'Seleziona il lavoratore collegato', path: ['employeeId'] })
+  .refine((u) => u.role !== 'CAPOREPARTO' || !!u.department, { message: 'Seleziona il reparto gestito', path: ['department'] });
+
+export const updateUserSchema = z
+  .object({ active: z.boolean().optional(), password: password.optional() })
+  .refine((u) => u.active !== undefined || u.password !== undefined, { message: 'Nessuna modifica richiesta' });
 
 /** Primo messaggio di errore leggibile di una validazione fallita */
 export const firstIssue = (err: z.ZodError): string => {

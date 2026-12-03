@@ -1,4 +1,6 @@
 // Contratto condiviso client ↔ server (solo tipi: nessun codice a runtime)
+import type { Role, SessionUser } from './permissions';
+import type { AbsenteeismSnapshot } from './rules';
 import type {
   AnomalyKind,
   AttendanceRecord,
@@ -29,6 +31,8 @@ export interface Notice {
 
 export interface Snapshot {
   version: number;
+  /** Statistiche calcolate dal server sui dati completi (visibili anche a chi non vede i singoli) */
+  stats: { absenteeism: Partial<Record<DepartmentId, AbsenteeismSnapshot>> };
   departments: Department[];
   employees: Employee[];
   requests: LeaveRequest[];
@@ -105,4 +109,46 @@ export interface ShiftInput {
 
 export interface DecisionInput {
   decision: 'Approvato' | 'Rifiutato';
+}
+
+// ------------------------------------------------------------------ autenticazione
+export interface LoginInput {
+  username: string;
+  password: string;
+}
+
+export interface AuthConfig {
+  /** Ambiente demo: il login mostra gli account di prova */
+  demo: boolean;
+  demoPassword?: string;
+  demoAccounts?: { username: string; role: Role; displayName: string; detail: string }[];
+}
+
+export interface MeResponse {
+  user: SessionUser;
+}
+
+export interface ChangePasswordInput {
+  currentPassword: string;
+  newPassword: string;
+}
+
+/** Account come visto dalla gestione utenti (mai l'hash della password) */
+export interface UserAccount extends SessionUser {
+  active: boolean;
+  createdAt: string;
+}
+
+export interface CreateUserInput {
+  username: string;
+  displayName: string;
+  password: string;
+  role: Role;
+  employeeId?: string;
+  department?: DepartmentId;
+}
+
+export interface UpdateUserInput {
+  active?: boolean;
+  password?: string;
 }

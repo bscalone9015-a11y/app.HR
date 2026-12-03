@@ -13,7 +13,11 @@ const TARGETS: { id: ScanTarget; label: string; sub: string }[] = [
   { id: 'TOTEM', label: '2° Check — Totem Macchina', sub: 'Postazione produttiva' },
 ];
 
-export function QrBadge({ employee, department }: { employee: Employee; department: Department }) {
+/**
+ * Badge QR dinamico del lavoratore. Con canSimulate (HR) si possono registrare le
+ * scansioni di tornello e totem; il dipendente mostra il codice ai lettori.
+ */
+export function QrBadge({ employee, department, canSimulate = false }: { employee: Employee; department: Department; canSimulate?: boolean }) {
   const registerScan = useApp((s) => s.registerScan);
   const record = useApp((s) => s.attendance[`${employee.id}|${todayISO()}`]);
   const scans = useApp((s) => s.scans);
@@ -82,7 +86,7 @@ export function QrBadge({ employee, department }: { employee: Employee; departme
           <div className="h-1.5 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
             <div className="h-full bg-brand-500 transition-all duration-1000 ease-linear" style={{ width: `${(remaining / QR_REFRESH_SECONDS) * 100}%` }} />
           </div>
-          {target === 'TOTEM' && (
+          {canSimulate && target === 'TOTEM' && (
             <div>
               <label htmlFor="totem-station" className="mb-1 block text-xs font-medium text-slate-600">Totem / postazione</label>
               <select id="totem-station" className={inputCls} value={station} onChange={(e) => setStation(e.target.value)}>
@@ -90,7 +94,8 @@ export function QrBadge({ employee, department }: { employee: Employee; departme
               </select>
             </div>
           )}
-          <div className="flex flex-wrap gap-2">
+          {canSimulate ? (
+            <div className="flex flex-wrap gap-2">
             <Button data-testid="scan-turnstile" variant={target === 'TORNELLO' ? 'primary' : 'secondary'} onClick={() => registerScan(employee.id, 'TORNELLO', token)}>
               {record?.turnstileIn && !record.turnstileOut ? 'Simula uscita tornello' : 'Simula scansione tornello'}
             </Button>
@@ -98,6 +103,11 @@ export function QrBadge({ employee, department }: { employee: Employee; departme
               Simula scansione totem
             </Button>
           </div>
+          ) : (
+            <p className="text-xs text-slate-500" data-testid="qr-hint">
+              Mostra il codice al lettore del tornello (1° check) e al totem della tua postazione (2° check): la timbratura compare qui sotto.
+            </p>
+          )}
         </div>
       </div>
 

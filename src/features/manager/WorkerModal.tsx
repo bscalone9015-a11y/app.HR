@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { CERTIFICATIONS } from '../../domain/constants';
 import { DEPARTMENT_IDS, EMPLOYEE_STATUSES, type Department, type DepartmentId, type Employee, type EmployeeStatus } from '../../domain/types';
+import { can, type SessionUser } from '../../domain/permissions';
 import { useApp, type EmployeeInput } from '../../store/appStore';
 import { Button, cx, Field, inputCls, Modal } from '../../components/ui/primitives';
 
@@ -19,12 +20,16 @@ const blank = (dept: Department, nextCode: string): EmployeeInput => ({
   balances: { vacationHours: 160, rolHours: 72, law104Hours: 0 },
 });
 
-export function WorkerModal({ open, onClose, department, editing }: {
+export function WorkerModal({ open, onClose, department, editing, user }: {
   open: boolean;
   onClose: () => void;
   department: Department;
   editing: Employee | null;
+  user: SessionUser;
 }) {
+  // dati paga e spostamenti tra reparti sono di competenza HR
+  const payrollEditable = can(user, 'payroll.edit');
+  const anyDepartment = can(user, 'departments.all');
   const upsert = useApp((s) => s.upsertEmployee);
   const employees = useApp((s) => s.employees);
   const departments = useApp((s) => s.departments);
@@ -69,11 +74,11 @@ export function WorkerModal({ open, onClose, department, editing }: {
         <Field label="Matricola">{(id) => <input id={id} name="code" className={`${inputCls} font-mono`} value={form.code} onChange={(e) => set('code', e.target.value)} />}</Field>
         <Field label="Reparto">
           {(id) => (
-            <select id={id} className={inputCls} value={form.department} onChange={(e) => {
+            <select id={id} className={inputCls} disabled={!anyDepartment} value={form.department} onChange={(e) => {
               const d = departments.find((x) => x.id === e.target.value);
               setForm((f) => ({ ...f, department: e.target.value as DepartmentId, role: d?.roles[0] ?? f.role, station: d?.stations[0] ?? f.station }));
             }}>
-              {DEPARTMENT_IDS.map((d) => <option key={d}>{d}</option>)}
+              {(anyDepartment ? DEPARTMENT_IDS : [department.id]).map((d) => <option key={d}>{d}</option>)}
             </select>
           )}
         </Field>
@@ -100,9 +105,14 @@ export function WorkerModal({ open, onClose, department, editing }: {
             </>
           )}
         </Field>
+        {payrollEditable && (
+          <>
         <Field label="Ore contrattuali / mese">{(id) => <input id={id} type="number" min={0} className={inputCls} value={form.monthlyHours} onChange={(e) => set('monthlyHours', Math.max(0, Number(e.target.value)))} />}</Field>
         <Field label="Ore malattia">{(id) => <input id={id} type="number" min={0} className={inputCls} value={form.sicknessHours} onChange={(e) => set('sicknessHours', Math.max(0, Number(e.target.value)))} />}</Field>
+          </>
+        )}
       </div>
+      {!payrollEditable && <p className="text-xs text-slate-500">Ore contrattuali, malattia, saldi e straordinari sono gestiti da HR.</p>}
       <div>
         <p className="mb-1.5 text-xs font-medium text-slate-600">Abilitazioni / certificazioni</p>
         <div className="flex flex-wrap gap-1.5">

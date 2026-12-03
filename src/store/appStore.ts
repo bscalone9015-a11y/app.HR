@@ -1,12 +1,13 @@
 // ---------------------------------------------------------------------------
-// Store client: copia locale dello stato del server.
+// Store client: sessione utente + copia locale dello stato visibile all'utente.
 // Le azioni chiamano le API; lo stato si aggiorna dalla risposta e, per le
 // modifiche fatte da altri dispositivi, dagli eventi SSE del server.
 // ---------------------------------------------------------------------------
 import { create } from 'zustand';
-import { api, ApiError } from '../api/client';
-import type { EmployeeInput, MutationResponse, Notice, Snapshot } from '../domain/api';
-import type { DepartmentId, LeaveType, ScanTarget, ShiftCode, WeekDay, AnomalyKind, JustificationReason } from '../domain/types';
+import { api, ApiError, setUnauthorizedHandler } from '../api/client';
+import type { AuthConfig, EmployeeInput, MutationResponse, Notice, Snapshot } from '../domain/api';
+import type { SessionUser } from '../domain/permissions';
+import type { AnomalyKind, DepartmentId, JustificationReason, LeaveType, ScanTarget, ShiftCode, WeekDay } from '../domain/types';
 import { useToasts } from './toastStore';
 
 export type { EmployeeInput } from '../domain/api';
@@ -29,9 +30,16 @@ export interface JustificationFormInput {
 }
 
 interface AppActions {
+  /** Verifica la sessione esistente (cookie) e carica la configurazione del login */
+  bootstrap: () => Promise<void>;
+  login: (username: string, password: string) => Promise<boolean>;
+  logout: () => Promise<void>;
+  changePassword: (currentPassword: string, newPassword: string) => Promise<boolean>;
   /** Carica lo stato e si iscrive agli aggiornamenti live; restituisce la funzione di cleanup */
-  init: () => () => void;
+  connect: () => () => void;
   refresh: () => Promise<void>;
+  /** Esegue una mutazione generica (es. gestione account) applicando stato e notifica */
+  run: (call: () => Promise<MutationResponse>) => Promise<boolean>;
   submitLeave: (input: LeaveFormInput) => Promise<boolean>;
   decideLeave: (requestId: string, decision: 'Approvato' | 'Rifiutato', reason?: string) => Promise<boolean>;
   submitJustification: (input: JustificationFormInput) => Promise<boolean>;
@@ -44,6 +52,11 @@ interface AppActions {
 }
 
 export interface AppState extends Snapshot, AppActions {
+  /** checking: verifica sessione · anonymous: login richiesto · authenticated: dentro */
+  auth: 'checking' | 'anonymous' | 'authenticated';
+  user: SessionUser | null;
+  authConfig: AuthConfig | null;
+  /** Stato del caricamento dati dopo il login */
   status: 'loading' | 'ready' | 'error';
   error?: string;
   /** Connessione SSE attiva */
@@ -52,6 +65,7 @@ export interface AppState extends Snapshot, AppActions {
 
 const EMPTY: Snapshot = {
   version: 0,
+  stats: { absenteeism: {} },
   departments: [],
   employees: [],
   requests: [],
@@ -70,6 +84,14 @@ export const useApp = create<AppState>()((set, get) => {
     if (s.version >= get().version) set({ ...s, status: 'ready', error: undefined });
   };
 
+  const signedOut = (notice?: Notice) => {
+    if (get().auth === 'anonymous') return;
+    set({ ...EMPTY, auth: 'anonymous', user: null, status: 'loading', live: false });
+    notify(notice);
+    void api.authConfig().then((authConfig) => set({ authConfig }), () => undefined);
+  };
+  setUnauthorizedHandler(() => signedOut({ kind: 'warning', title: 'Sessione scaduta', message: 'Accedi di nuovo per continuare.' }));
+
   const mutate = async (call: () => Promise<MutationResponse>): Promise<boolean> => {
     try {
       const res = await call();
@@ -77,6 +99,7 @@ export const useApp = create<AppState>()((set, get) => {
       notify(res.notice);
       return true;
     } catch (err) {
+      if (err instanceof ApiError && err.status === 401) return false; // gestito da signedOut
       notify(err instanceof ApiError ? err.notice : { kind: 'error', title: 'Operazione non riuscita' });
       // lo stato locale potrebbe essere superato: riallineamento
       if (err instanceof ApiError && err.status === 409) void get().refresh();
@@ -86,10 +109,43 @@ export const useApp = create<AppState>()((set, get) => {
 
   return {
     ...EMPTY,
+    auth: 'checking',
+    user: null,
+    authConfig: null,
     status: 'loading',
     live: false,
 
-    init: () => {
+    bootstrap: async () => {
+      const [me, cfg] = await Promise.allSettled([api.me(), api.authConfig()]);
+      const authConfig = cfg.status === 'fulfilled' ? cfg.value : null;
+      if (me.status === 'fulfilled') set({ auth: 'authenticated', user: me.value.user, authConfig });
+      else set({ auth: 'anonymous', user: null, authConfig, error: me.reason instanceof ApiError && me.reason.status === 0 ? me.reason.message : undefined });
+    },
+
+    login: async (username, password) => {
+      try {
+        const { user } = await api.login({ username, password });
+        set({ ...EMPTY, auth: 'authenticated', user, status: 'loading' });
+        notify({ kind: 'success', title: `Benvenuto, ${user.displayName}` });
+        return true;
+      } catch (err) {
+        notify(err instanceof ApiError ? err.notice : { kind: 'error', title: 'Accesso non riuscito' });
+        return false;
+      }
+    },
+
+    logout: async () => {
+      try {
+        await api.logout();
+      } catch {
+        /* la sessione locale viene comunque chiusa */
+      }
+      signedOut({ kind: 'info', title: 'Disconnesso' });
+    },
+
+    changePassword: (currentPassword, newPassword) => mutate(() => api.changePassword({ currentPassword, newPassword })),
+
+    connect: () => {
       void get().refresh();
       return api.subscribe(
         (version) => {
@@ -103,11 +159,13 @@ export const useApp = create<AppState>()((set, get) => {
       try {
         apply(await api.state());
       } catch (err) {
+        if (err instanceof ApiError && err.status === 401) return;
         if (get().status !== 'ready')
           set({ status: 'error', error: err instanceof ApiError ? err.message : 'Impossibile caricare i dati' });
       }
     },
 
+    run: (call) => mutate(call),
     submitLeave: (input) => mutate(() => api.submitLeave(input)),
     decideLeave: (id, decision, reason) => mutate(() => api.decideLeave(id, { decision, reason })),
     submitJustification: (input) => mutate(() => api.submitJustification(input)),
@@ -125,3 +183,4 @@ export const useApp = create<AppState>()((set, get) => {
 });
 
 export const selectDepartment = (id: DepartmentId) => (s: AppState) => s.departments.find((d) => d.id === id);
+

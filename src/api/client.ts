@@ -1,6 +1,13 @@
 // Client HTTP tipizzato verso le API del server WorkShift Pro
 import type {
+  AuthConfig,
+  ChangePasswordInput,
+  CreateUserInput,
   DecisionInput,
+  LoginInput,
+  MeResponse,
+  UpdateUserInput,
+  UserAccount,
   EmployeeInput,
   ErrorResponse,
   JustificationInput,
@@ -25,11 +32,18 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+/** Chiamato quando il server risponde 401 (sessione scaduta o revocata) */
+let onUnauthorized: (() => void) | undefined;
+export const setUnauthorizedHandler = (fn: () => void) => {
+  onUnauthorized = fn;
+};
+
+async function request<T>(method: string, path: string, body?: unknown, opts: { silent401?: boolean } = {}): Promise<T> {
   let res: Response;
   try {
     res = await fetch(`${BASE}${path}`, {
       method,
+      credentials: 'same-origin',
       headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
@@ -39,6 +53,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   const data = (await res.json().catch(() => null)) as T | ErrorResponse | null;
   if (!res.ok) {
     const notice = (data as ErrorResponse | null)?.notice ?? { kind: 'error', title: `Errore ${res.status}` };
+    if (res.status === 401 && !opts.silent401) onUnauthorized?.();
     throw new ApiError(res.status, notice);
   }
   return data as T;
@@ -48,6 +63,17 @@ const enc = encodeURIComponent;
 type Mut = Promise<MutationResponse>;
 
 export const api = {
+  // autenticazione
+  authConfig: () => request<AuthConfig>('GET', '/auth/config'),
+  me: () => request<MeResponse>('GET', '/auth/me', undefined, { silent401: true }),
+  login: (b: LoginInput) => request<MeResponse>('POST', '/auth/login', b, { silent401: true }),
+  logout: () => request<{ ok: true }>('POST', '/auth/logout', {}),
+  changePassword: (b: ChangePasswordInput): Mut => request('POST', '/auth/password', b),
+  // account (HR)
+  users: () => request<UserAccount[]>('GET', '/users'),
+  createUser: (b: CreateUserInput): Mut => request('POST', '/users', b),
+  updateUser: (id: string, b: UpdateUserInput): Mut => request('PATCH', `/users/${enc(id)}`, b),
+
   state: () => request<Snapshot>('GET', '/state'),
   submitLeave: (b: LeaveInput): Mut => request('POST', '/leave-requests', b),
   decideLeave: (id: string, b: LeaveDecisionInput): Mut => request('POST', `/leave-requests/${enc(id)}/decision`, b),
@@ -64,11 +90,12 @@ export const api = {
   async exportPayroll(format: 'csv' | 'json', department: DepartmentId | 'ALL'): Promise<Blob> {
     let res: Response;
     try {
-      res = await fetch(`${BASE}/hr/export.${format}?department=${enc(department)}`);
+      res = await fetch(`${BASE}/hr/export.${format}?department=${enc(department)}`, { credentials: 'same-origin' });
     } catch {
       throw new ApiError(0, { kind: 'error', title: 'Server non raggiungibile' });
     }
     if (!res.ok) {
+      if (res.status === 401) onUnauthorized?.();
       const data = (await res.json().catch(() => null)) as ErrorResponse | null;
       throw new ApiError(res.status, data?.notice ?? { kind: 'error', title: `Export non riuscito (${res.status})` });
     }

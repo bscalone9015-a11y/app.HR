@@ -128,7 +128,44 @@ const MIGRATIONS: string[] = [
     detail TEXT NOT NULL DEFAULT '{}'
   );
   `,
+  // v2 — utenti, ruoli e sessioni
+  `
+  CREATE TABLE users (
+    id            TEXT PRIMARY KEY,
+    username      TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    display_name  TEXT NOT NULL,
+    password_hash TEXT NOT NULL,
+    role          TEXT NOT NULL CHECK (role IN ('DIPENDENTE','CAPOREPARTO','HR')),
+    employee_id   TEXT REFERENCES employees(id) ON DELETE SET NULL,
+    department    TEXT REFERENCES departments(id),
+    active        INTEGER NOT NULL DEFAULT 1,
+    created_at    TEXT NOT NULL,
+    CHECK (role <> 'DIPENDENTE' OR employee_id IS NOT NULL),
+    CHECK (role <> 'CAPOREPARTO' OR department IS NOT NULL)
+  );
+  CREATE UNIQUE INDEX idx_users_employee ON users(employee_id) WHERE employee_id IS NOT NULL;
+  CREATE TABLE sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+  );
+  CREATE INDEX idx_sessions_user ON sessions(user_id);
+  ALTER TABLE audit_log ADD COLUMN user_id TEXT;
+  `,
 ];
+
+export interface UserRecord {
+  id: string;
+  username: string;
+  displayName: string;
+  passwordHash: string;
+  role: 'DIPENDENTE' | 'CAPOREPARTO' | 'HR';
+  employeeId?: string;
+  department?: DepartmentId;
+  active: boolean;
+  createdAt: string;
+}
 
 export function openDatabase(path: string): Db {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
@@ -377,15 +414,71 @@ export const repo = {
   insertScan: (db: Db, s: ScanEvent) =>
     db.prepare('INSERT INTO scans (id, employee_id, target, station, at, token) VALUES (?, ?, ?, ?, ?, ?)').run(s.id, s.employeeId, s.target, s.station, s.at, s.token),
 
-  audit: (db: Db, action: string, detail: Record<string, unknown>, at: string) =>
-    db.prepare('INSERT INTO audit_log (at, action, detail) VALUES (?, ?, ?)').run(at, action, JSON.stringify(detail)),
+  audit: (db: Db, action: string, detail: Record<string, unknown>, at: string, userId?: string) =>
+    db.prepare('INSERT INTO audit_log (at, action, detail, user_id) VALUES (?, ?, ?, ?)').run(at, action, JSON.stringify(detail), userId ?? null),
 
   isEmpty: (db: Db) => (db.prepare('SELECT COUNT(*) AS n FROM departments').get() as { n: number }).n === 0,
 
   wipe: (db: Db) =>
-    db.exec(`DELETE FROM scans; DELETE FROM overtime_decisions; DELETE FROM shifts; DELETE FROM attendance;
-             DELETE FROM justifications; DELETE FROM leave_requests; DELETE FROM employees; DELETE FROM departments;`),
+    db.exec(`DELETE FROM sessions; DELETE FROM users; DELETE FROM scans; DELETE FROM overtime_decisions; DELETE FROM shifts;
+             DELETE FROM attendance; DELETE FROM justifications; DELETE FROM leave_requests; DELETE FROM employees;
+             DELETE FROM departments;`),
+
+  // -------------------------------------------------------------------------
+  // Utenti e sessioni
+  // -------------------------------------------------------------------------
+  users: (db: Db) => (db.prepare('SELECT * FROM users ORDER BY role, username').all() as Row[]).map(toUser),
+  user: (db: Db, id: string) => {
+    const r = db.prepare('SELECT * FROM users WHERE id = ?').get(id) as Row | undefined;
+    return r ? toUser(r) : undefined;
+  },
+  userByUsername: (db: Db, username: string) => {
+    const r = db.prepare('SELECT * FROM users WHERE username = ?').get(username) as Row | undefined;
+    return r ? toUser(r) : undefined;
+  },
+  userCount: (db: Db) => (db.prepare('SELECT COUNT(*) AS n FROM users').get() as { n: number }).n,
+  insertUser: (db: Db, u: UserRecord) =>
+    db
+      .prepare(
+        `INSERT INTO users (id, username, display_name, password_hash, role, employee_id, department, active, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(u.id, u.username, u.displayName, u.passwordHash, u.role, u.employeeId ?? null, u.department ?? null, u.active ? 1 : 0, u.createdAt),
+  setUserPassword: (db: Db, id: string, hash: string) => db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hash, id),
+  setUserActive: (db: Db, id: string, active: boolean) => db.prepare('UPDATE users SET active = ? WHERE id = ?').run(active ? 1 : 0, id),
+  /** Allinea il reparto di un caporeparto o il nome visualizzato */
+  updateUserProfile: (db: Db, id: string, displayName: string, department?: string) =>
+    db.prepare('UPDATE users SET display_name = ?, department = ? WHERE id = ?').run(displayName, department ?? null, id),
+
+  insertSession: (db: Db, tokenHash: string, userId: string, createdAt: string, expiresAt: string) =>
+    db.prepare('INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)').run(tokenHash, userId, createdAt, expiresAt),
+  sessionUser: (db: Db, tokenHash: string, now: string) => {
+    const r = db
+      .prepare(
+        `SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id
+         WHERE s.token_hash = ? AND s.expires_at > ? AND u.active = 1`,
+      )
+      .get(tokenHash, now) as Row | undefined;
+    return r ? toUser(r) : undefined;
+  },
+  deleteSession: (db: Db, tokenHash: string) => db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash),
+  deleteUserSessions: (db: Db, userId: string) => db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId),
+  purgeExpiredSessions: (db: Db, now: string) => db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(now),
 };
+
+function toUser(r: Row): UserRecord {
+  return {
+    id: String(r.id),
+    username: String(r.username),
+    displayName: String(r.display_name),
+    passwordHash: String(r.password_hash),
+    role: r.role as UserRecord['role'],
+    employeeId: str(r.employee_id),
+    department: str(r.department) as DepartmentId | undefined,
+    active: Boolean(r.active),
+    createdAt: String(r.created_at),
+  };
+}
 
 /** Snapshot completo dello stato (dataset di un singolo stabilimento: poche centinaia di righe) */
 export const loadState = (db: Db): AppData => ({
@@ -399,9 +492,10 @@ export const loadState = (db: Db): AppData => ({
   scans: repo.scans(db),
 });
 
-/** Popola il database con i dati demo (sostituendo quelli esistenti) */
-export function seedDatabase(db: Db, seed: SeedData): void {
-  transaction(db, () => {
+/** Popola il database con i dati demo (sostituendo quelli esistenti, account compresi) */
+export function seedDatabase(db: Db, seed: SeedData, opts: { inTransaction?: boolean } = {}): void {
+  const run = (fn: () => void) => (opts.inTransaction ? fn() : transaction(db, fn));
+  run(() => {
     repo.wipe(db);
     seed.departments.forEach((d, i) => repo.insertDepartment(db, d, i));
     seed.employees.forEach((e, i) => repo.upsertEmployee(db, e, i));
@@ -412,4 +506,9 @@ export function seedDatabase(db: Db, seed: SeedData): void {
     [...seed.requests].reverse().forEach((r) => repo.insertRequest(db, r));
     seed.justifications.forEach((j) => repo.insertJustification(db, j));
   });
+}
+
+/** Installazione reale: solo l'organigramma dei reparti, senza dati demo */
+export function seedDepartments(db: Db, departments: Department[]): void {
+  transaction(db, () => departments.forEach((d, i) => repo.insertDepartment(db, d, i)));
 }

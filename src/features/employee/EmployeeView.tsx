@@ -1,9 +1,6 @@
-import { useMemo } from 'react';
 import { AbsenteeismMeter } from '../../components/AbsenteeismMeter';
 import { Card, EmptyState } from '../../components/ui/primitives';
-import { departmentAbsenteeism } from '../../domain/rules';
 import { useApp } from '../../store/appStore';
-import { todayISO } from '../../lib/dates';
 import { useMediaQuery } from '../../lib/useMediaQuery';
 import { LeaveRequestForm } from './LeaveRequestForm';
 import { MissedPunchCard } from './MissedPunchCard';
@@ -11,22 +8,24 @@ import { ProfileCard } from './ProfileCard';
 import { QrBadge } from './QrBadge';
 import { ShiftsAndHistory } from './ShiftsAndHistory';
 
-export function EmployeeView({ employeeId }: { employeeId: string }) {
+/**
+ * Area personale del lavoratore. canSimulateScans abilita la registrazione delle
+ * timbrature QR (riservata a HR); il dipendente vede il proprio badge e il log.
+ */
+export function EmployeeView({ employeeId, canSimulateScans = false }: { employeeId: string; canSimulateScans?: boolean }) {
   const employees = useApp((s) => s.employees);
   const departments = useApp((s) => s.departments);
-  const requests = useApp((s) => s.requests);
+  const absenteeism = useApp((s) => s.stats.absenteeism);
   const isDesktop = useMediaQuery('(min-width: 1024px)');
   const employee = employees.find((e) => e.id === employeeId);
   const department = employee && departments.find((d) => d.id === employee.department);
-  const snap = useMemo(
-    () => (department ? departmentAbsenteeism(department, employees, requests, todayISO()) : null),
-    [department, employees, requests],
-  );
+  // statistica calcolata dal server sull'intero reparto (il dipendente non vede i colleghi)
+  const snap = department ? absenteeism[department.id] : undefined;
 
   if (!employee || !department || !snap) return <EmptyState>Seleziona un lavoratore per accedere alla vista dipendente.</EmptyState>;
 
   const profile = <ProfileCard employee={employee} department={department} />;
-  const qr = <QrBadge employee={employee} department={department} />;
+  const qr = <QrBadge employee={employee} department={department} canSimulate={canSimulateScans} />;
   const meter = (
     <Card title="Assenteismo live reparto" subtitle={department.id}>
       <AbsenteeismMeter snap={snap} />

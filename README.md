@@ -19,8 +19,51 @@ npm run build      # type-check client e server, build client (dist/) e server (
 npm start          # produzione: un solo processo su http://localhost:3001 (API + client)
 ```
 
-Al primo avvio, se il database è vuoto, vengono caricati i dati demo. Il file è `data/workshift.db`
-(escluso da git). Per ripartire da zero: pulsante **Reset demo** (solo in sviluppo) oppure cancellare il file.
+Al primo avvio, se il database è vuoto, vengono caricati i dati demo con i relativi account. Il file è
+`data/workshift.db` (escluso da git). Per ripartire da zero: menu utente HR › **Reset dati demo** (solo in
+modalità demo) oppure cancellare il file.
+
+## Accessi e ruoli
+
+Ogni utente accede con nome utente e password. Il server decide cosa può vedere e fare:
+lo stato inviato al client (`/api/state`) contiene **solo i dati del perimetro dell'utente** e ogni
+operazione è verificata lato server (403 se non consentita).
+
+| Funzione | Dipendente | Caporeparto | HR |
+|---|:-:|:-:|:-:|
+| Proprio profilo, saldi, turni e storico richieste | ✅ | — | ✅ (di tutti) |
+| Inviare richieste di assenza e giustificative (per sé) | ✅ | ✅ (reparto) | ✅ |
+| Approvare / rifiutare richieste e giustificative | — | ✅ proprio reparto | ✅ |
+| Gestire e modificare i turni | — | ✅ proprio reparto | ✅ |
+| Listone: aggiungere / modificare lavoratori | — | ✅ proprio reparto, senza dati paga | ✅ con dati paga |
+| Straordinari, doppio check, analytics | — | ✅ proprio reparto | ✅ tutti i reparti |
+| Gestione timbrature QR (tornello + totem) | — | — | ✅ |
+| HR & Paghe: KPI ed export CSV/JSON | — | — | ✅ |
+| Gestione account (crea, disattiva, reimposta password) | — | — | ✅ |
+
+Il dipendente vede il proprio badge QR ma non può simulare timbrature: le scansioni le registra la postazione HR.
+Ognuno può cambiare la propria password dal menu utente.
+
+### Account demo (password `demo1234`)
+
+| Ruolo | Nome utente |
+|---|---|
+| HR | `hr.admin` |
+| Caporeparto | `capo.presse`, `capo.laser`, `capo.qualita`, `capo.manutenzione`, `capo.welding`, `capo.office` |
+| Dipendente | matricola in minuscolo, es. `emp-89421` (Alessandro Rossi) |
+
+Gli account demo esistono solo in modalità demo. In produzione (`NODE_ENV=production`) la modalità demo è
+spenta: al primo avvio servono `ADMIN_USERNAME` e `ADMIN_PASSWORD` (almeno 12 caratteri) per creare
+l'account HR iniziale, che poi crea gli altri da **Utenti & Accessi**.
+
+### Sicurezza
+
+- Password con hash **scrypt** e salt; confronto a tempo costante.
+- Sessione in cookie `HttpOnly`, `SameSite=Lax` (`Secure` dietro HTTPS), durata 12 ore. Nel database si salva
+  solo l'hash SHA-256 del token. Logout, disattivazione dell'account o reset della password chiudono le sessioni.
+- Limite di 5 tentativi di login falliti ogni 15 minuti per IP + nome utente (429).
+- Le mutazioni accettano solo `application/json` (415 altrimenti), come protezione CSRF.
+- `audit_log` registra anche l'utente che ha eseguito l'operazione.
 
 ### Configurazione (variabili d'ambiente)
 
@@ -29,7 +72,8 @@ Al primo avvio, se il database è vuoto, vengono caricati i dati demo. Il file �
 | `PORT` | `3001` | Porta del server HTTP |
 | `DATABASE_PATH` | `data/workshift.db` | Percorso del file SQLite (`:memory:` per un DB volatile) |
 | `APP_TIMEZONE` | `Europe/Rome` | Fuso per orari di timbratura e "oggi" |
-| `ALLOW_DEMO_RESET` | `true` in sviluppo, `false` in produzione | Abilita `POST /api/admin/reset` |
+| `DEMO_MODE` | `true` in sviluppo, `false` in produzione | Dati e account demo, reset demo |
+| `ADMIN_USERNAME` / `ADMIN_PASSWORD` | — | Account HR iniziale se non esistono utenti (obbligatori fuori demo) |
 | `NODE_ENV` | — | `production` fa servire anche il client compilato da `dist/` |
 
 ## Architettura
@@ -60,11 +104,18 @@ Ogni mutazione scrive anche una riga in `audit_log` (azione, dettaglio, timestam
 
 Tutte le mutazioni rispondono con `{ ok, notice, result, state }`: `notice` è il messaggio per l'utente,
 `state` lo snapshot aggiornato. Gli errori rispondono con `{ ok: false, notice }` e lo stato HTTP adatto
-(400 dati non validi, 404 non trovato, 409 conflitto, 422 saldo insufficiente).
+(400 dati non validi, 401 non autenticato, 403 non consentito, 404 non trovato, 409 conflitto,
+422 saldo insufficiente, 429 troppi tentativi). Tutte le rotte, tranne `health` e `auth/config|login`,
+richiedono la sessione.
 
 | Metodo | Percorso | Descrizione |
 |---|---|---|
-| GET | `/api/state` | Snapshot completo (reparti, lavoratori, richieste, presenze, turni…) |
+| GET | `/api/auth/config` | Modalità demo ed elenco account demo |
+| POST | `/api/auth/login` | `{ username, password }` → cookie di sessione |
+| POST | `/api/auth/logout` | Chiude la sessione |
+| GET | `/api/auth/me` | Utente corrente |
+| POST | `/api/auth/password` | `{ currentPassword, newPassword }` |
+| GET | `/api/state` | Snapshot filtrato sul perimetro dell'utente |
 | GET | `/api/events` | Stream SSE: evento `change` con la nuova versione dello stato |
 | GET | `/api/health` | Stato del server |
 | POST | `/api/leave-requests` | Nuova richiesta di assenza (applica la regola del 10%) |
@@ -79,7 +130,9 @@ Tutte le mutazioni rispondono con `{ ok, notice, result, state }`: `notice` è i
 | GET | `/api/hr/kpis?department=` | KPI HR (`ALL` o id reparto) |
 | GET | `/api/hr/export.csv?department=` | `buste_paga_kpi_hr.csv` |
 | GET | `/api/hr/export.json?department=` | `estrazione_dati_hr_paghe.json` |
-| POST | `/api/admin/reset` | Ricarica i dati demo (se `ALLOW_DEMO_RESET`) |
+| GET / POST | `/api/users` | Elenco / creazione account (HR) |
+| PATCH | `/api/users/:id` | `{ active?, password? }` (HR) |
+| POST | `/api/admin/reset` | Ricarica i dati demo (HR, solo `DEMO_MODE`) |
 
 ## Regole principali
 
@@ -102,17 +155,16 @@ Tutte le mutazioni rispondono con `{ ok, notice, result, state }`: `notice` è i
 
 | Scenario | Come provarlo |
 |---|---|
-| Richiesta accettata al limite | Alessandro Rossi (PRESSE, 1/20 assenti) → invia Ferie → 10%, In attesa |
-| Rifiuto automatico 10% | "Accedi come" Valentina Barbieri (QUALITA', 1/10 già in malattia) → invia → Rifiutato (Auto 10%) |
-| Aggiornamento live | Apri l'app in due finestre: dipendente in una, Manager › OFFICE nell'altra. Invia una richiesta come Riccardo Serra: compare subito al manager |
-| Doppio check QR | Vista dipendente → Simula scansione tornello / totem → log aggiornato anche in Manager › Doppio Check |
-| Giustificativa | Alessandro Rossi ha una Mancata Uscita → Invia giustificativa → Manager › Permessi & Giustificative |
-| Straordinari | Manager › reparto LASER (o altri) › Straordinari → Approva → KPI HR aggiornati |
-| Export paghe | Manager › HR & Paghe → CSV / JSON generati dal server |
+| Richiesta accettata al limite | `emp-89421` Alessandro Rossi (PRESSE, 1/20 assenti) → invia Ferie → 10%, In attesa |
+| Rifiuto automatico 10% | `emp-89441` Valentina Barbieri (QUALITA', 1/10 già in malattia) → invia → Rifiutato (Auto 10%) |
+| Aggiornamento live | Due finestre (una in incognito): `emp-89473` (Riccardo Serra) e `capo.office`. La richiesta inviata dal dipendente compare subito al caporeparto |
+| Doppio check QR | `hr.admin` › Timbrature QR → scansione tornello / totem → log aggiornato anche in Doppio Check |
+| Giustificativa | Alessandro Rossi ha una Mancata Uscita → Invia giustificativa → `capo.presse` › Permessi & Giustificative |
+| Straordinari | `capo.laser` (o `hr.admin`) › Straordinari → Approva → KPI HR aggiornati |
+| Export paghe | `hr.admin` › HR & Paghe → CSV / JSON generati dal server |
 
 ## Limiti attuali
 
-- Nessuna autenticazione: chiunque raggiunga il server può agire come qualsiasi utente. Prima di esporlo
-  fuori dalla rete di test servono login e ruoli (dipendente / caporeparto / HR).
+- Un caporeparto gestisce un solo reparto; il limitatore dei login è in memoria (si azzera al riavvio).
 - SQLite è adatto a un singolo stabilimento con un solo processo server; per più istanze conviene PostgreSQL.
   Il livello `server/db.ts` è l'unico da sostituire.
