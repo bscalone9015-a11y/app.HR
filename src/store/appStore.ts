@@ -5,7 +5,7 @@
 // ---------------------------------------------------------------------------
 import { create } from 'zustand';
 import { api, ApiError, setUnauthorizedHandler } from '../api/client';
-import type { AuthConfig, EmployeeInput, MutationResponse, Notice, Snapshot } from '../domain/api';
+import type { AuthConfig, EmployeeInput, MutationResponse, Notice, OnboardingInput, Snapshot } from '../domain/api';
 import type { SessionUser } from '../domain/permissions';
 import type { AnomalyKind, DepartmentId, JustificationReason, LeaveType, ScanTarget, ShiftCode, WeekDay } from '../domain/types';
 import { showSystemNotification } from '../lib/systemNotify';
@@ -52,6 +52,8 @@ interface AppActions {
   resetDemo: () => Promise<boolean>;
   markNotificationsRead: () => Promise<boolean>;
   testReminder: () => Promise<boolean>;
+  /** Questionario del primo accesso: aggiorna contatti, listone e utente corrente */
+  completeOnboarding: (input: OnboardingInput) => Promise<boolean>;
 }
 
 export interface AppState extends Snapshot, AppActions {
@@ -204,6 +206,16 @@ export const useApp = create<AppState>()((set, get) => {
       }
     },
     testReminder: () => mutate(() => api.testReminder()),
+    completeOnboarding: async (input) => {
+      let user: SessionUser | undefined;
+      const ok = await mutate(async () => {
+        const res = await api.completeOnboarding(input);
+        user = res.result as SessionUser;
+        return res;
+      });
+      if (ok && user) set({ user });
+      return ok;
+    },
   };
 });
 

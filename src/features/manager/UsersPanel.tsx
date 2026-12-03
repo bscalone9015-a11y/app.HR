@@ -7,6 +7,7 @@ import { useApp } from '../../store/appStore';
 import { toast } from '../../store/toastStore';
 import { Badge, Button, Card, EmptyState, Field, inputCls, Modal, TableWrap, td, th } from '../../components/ui/primitives';
 import { formatDateTime } from '../../lib/dates';
+import { EMAIL_ERROR, isValidEmail, isValidPhone, PHONE_ERROR } from '../../domain/contacts';
 
 const ROLE_TONE = { DIPENDENTE: 'slate', CAPOREPARTO: 'blue', HR: 'violet' } as const;
 
@@ -63,12 +64,25 @@ export function UsersPanel() {
         <EmptyState>Nessun account trovato.</EmptyState>
       ) : (
         <TableWrap>
-          <thead><tr><th className={th}>Utente</th><th className={th}>Nome</th><th className={th}>Ruolo</th><th className={th}>Perimetro</th><th className={th}>Stato</th><th className={th}>Creato</th><th className={th} /></tr></thead>
+          <thead><tr><th className={th}>Utente</th><th className={th}>Nome</th><th className={th}>Contatti</th><th className={th}>Ruolo</th><th className={th}>Perimetro</th><th className={th}>Stato</th><th className={th}>Creato</th><th className={th} /></tr></thead>
           <tbody className="divide-y divide-slate-100 dark:divide-slate-800" data-testid="users-table">
             {shown.map((u) => (
               <tr key={u.id} className={u.active ? '' : 'opacity-60'}>
                 <td className={`${td} font-mono text-xs`}>{u.username}</td>
-                <td className={td}>{u.displayName}</td>
+                <td className={td}>
+                  {u.displayName}
+                  {!u.onboarded && <Badge tone="amber" className="ml-2">questionario da compilare</Badge>}
+                </td>
+                <td className={`${td} text-xs`}>
+                  {u.phone || u.email ? (
+                    <>
+                      {u.phone && <a className="block text-brand-700 hover:underline dark:text-sky-300" href={`tel:${u.phone}`}>{u.phone}</a>}
+                      {u.email && <a className="block text-brand-700 hover:underline dark:text-sky-300" href={`mailto:${u.email}`}>{u.email}</a>}
+                    </>
+                  ) : (
+                    <span className="text-slate-400">—</span>
+                  )}
+                </td>
                 <td className={td}><Badge tone={ROLE_TONE[u.role]}>{ROLE_LABEL[u.role]}</Badge></td>
                 <td className={`${td} text-xs`}>{u.role === 'HR' ? 'Tutti i reparti' : u.role === 'CAPOREPARTO' ? u.department : nameOf(u.employeeId) ?? '—'}</td>
                 <td className={td}>{u.active ? <Badge tone="green">Attivo</Badge> : <Badge tone="red">Disattivato</Badge>}</td>
@@ -94,7 +108,7 @@ export function UsersPanel() {
 
 function CreateUserModal({ open, onClose, onCreated, candidates }: { open: boolean; onClose: () => void; onCreated: () => void; candidates: { id: string; name: string; code: string; department: DepartmentId }[] }) {
   const run = useApp((s) => s.run);
-  const blank = (): CreateUserInput => ({ username: '', displayName: '', password: '', role: 'DIPENDENTE', employeeId: candidates[0]?.id, department: DEPARTMENT_IDS[0] });
+  const blank = (): CreateUserInput => ({ username: '', displayName: '', password: '', phone: '', email: '', role: 'DIPENDENTE', employeeId: candidates[0]?.id, department: DEPARTMENT_IDS[0] });
   const [form, setForm] = useState<CreateUserInput>(blank);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
@@ -109,7 +123,13 @@ function CreateUserModal({ open, onClose, onCreated, candidates }: { open: boole
     setForm((f) => ({ ...f, employeeId: id, username: f.username || (e?.code.toLowerCase() ?? ''), displayName: e?.name ?? f.displayName }));
   };
 
+  const [touched, setTouched] = useState(false);
+  useEffect(() => setTouched(false), [open]);
+  const phoneOk = isValidPhone(form.phone);
+  const emailOk = isValidEmail(form.email);
   const save = async () => {
+    setTouched(true);
+    if (!phoneOk || !emailOk) return;
     setBusy(true);
     const body: CreateUserInput = {
       ...form,
@@ -154,6 +174,14 @@ function CreateUserModal({ open, onClose, onCreated, candidates }: { open: boole
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <Field label="Nome utente" hint="Minuscole, numeri, punto o trattino">{(id) => <input id={id} name="new-username" autoCapitalize="none" className={`${inputCls} font-mono`} value={form.username} onChange={(e) => set('username', e.target.value.toLowerCase())} />}</Field>
         <Field label="Nome visualizzato">{(id) => <input id={id} className={inputCls} value={form.displayName} onChange={(e) => set('displayName', e.target.value)} />}</Field>
+      </div>
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <Field label="Telefono (obbligatorio)" hint={touched && !phoneOk ? PHONE_ERROR : undefined}>
+          {(id) => <input id={id} name="new-phone" type="tel" inputMode="tel" placeholder="+39 333 1234567" aria-invalid={touched && !phoneOk} className={inputCls} value={form.phone} onChange={(e) => set('phone', e.target.value)} />}
+        </Field>
+        <Field label="E-mail (obbligatoria)" hint={touched && !emailOk ? EMAIL_ERROR : undefined}>
+          {(id) => <input id={id} name="new-email" type="email" inputMode="email" autoCapitalize="none" placeholder="nome@azienda.it" aria-invalid={touched && !emailOk} className={inputCls} value={form.email} onChange={(e) => set('email', e.target.value)} />}
+        </Field>
       </div>
       <Field label="Password iniziale" hint="Almeno 8 caratteri: comunicala all'utente, che potrà cambiarla dal menu">
         {(id) => <input id={id} name="new-password" type="password" autoComplete="new-password" className={inputCls} value={form.password} onChange={(e) => set('password', e.target.value)} />}

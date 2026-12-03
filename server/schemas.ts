@@ -1,6 +1,7 @@
 // Validazione degli input HTTP: nessun dato raggiunge i servizi senza passare da qui
 import { z } from 'zod';
 import { CERTIFICATIONS } from '../src/domain/constants';
+import { EMAIL_ERROR, EMAIL_RE, normalizePhone, PHONE_ERROR, PHONE_RE } from '../src/domain/contacts';
 import { ROLES } from '../src/domain/permissions';
 import {
   DEPARTMENT_IDS,
@@ -18,6 +19,13 @@ const isoDate = z
 const hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Orario nel formato HH:MM');
 const hours = z.number().finite().min(0).max(10_000);
 const id = z.string().trim().min(1).max(64);
+const phone = z.string().max(40).transform(normalizePhone).pipe(z.string().regex(PHONE_RE, PHONE_ERROR));
+const email = z.string().trim().toLowerCase().max(254).pipe(z.string().regex(EMAIL_RE, EMAIL_ERROR));
+const employeeCode = z
+  .string()
+  .trim()
+  .transform((s) => s.toUpperCase())
+  .pipe(z.string().regex(/^EMP-\d{3,10}$/, 'Matricola nel formato EMP-12345'));
 
 export const leaveSchema = z.object({
   employeeId: id,
@@ -48,11 +56,7 @@ export const scanSchema = z.object({
 
 export const employeeSchema = z.object({
   id: id.optional(),
-  code: z
-    .string()
-    .trim()
-    .transform((s) => s.toUpperCase())
-    .pipe(z.string().regex(/^EMP-\d{3,10}$/, 'Matricola nel formato EMP-12345')),
+  code: employeeCode,
   name: z.string().trim().min(2, 'Nome obbligatorio').max(120),
   department: z.enum(DEPARTMENT_IDS),
   role: z.string().trim().min(1, 'Mansione obbligatoria').max(120),
@@ -96,6 +100,8 @@ export const createUserSchema = z
     username,
     displayName: z.string().trim().max(120).default(''),
     password,
+    phone,
+    email,
     role: z.enum(ROLES),
     employeeId: id.optional(),
     department: z.enum(DEPARTMENT_IDS).optional(),
@@ -106,6 +112,35 @@ export const createUserSchema = z
 export const updateUserSchema = z
   .object({ active: z.boolean().optional(), password: password.optional() })
   .refine((u) => u.active !== undefined || u.password !== undefined, { message: 'Nessuna modifica richiesta' });
+
+// ------------------------------------------------------------------ questionario iniziale
+const text = (label: string) => z.string().trim().min(1, `${label} obbligatoria`).max(120);
+
+export const onboardingSchema = z.object({
+  phone,
+  email,
+  profile: z
+    .object({
+      name: z.string().trim().min(2, 'Nome e cognome obbligatori').max(120),
+      department: z.enum(DEPARTMENT_IDS),
+      role: text('Mansione'),
+      station: text('Postazione'),
+      certs: z.array(z.enum(CERTIFICATIONS)).max(CERTIFICATIONS.length).transform((c) => [...new Set(c)]),
+    })
+    .optional(),
+  newOperators: z
+    .array(
+      z.object({
+        code: employeeCode,
+        name: z.string().trim().min(2, 'Nome obbligatorio').max(120),
+        role: text('Mansione'),
+        station: text('Postazione'),
+      }),
+    )
+    .max(50)
+    .default([])
+    .refine((ops) => new Set(ops.map((o) => o.code)).size === ops.length, 'Matricole ripetute tra i nuovi operatori'),
+});
 
 /** Primo messaggio di errore leggibile di una validazione fallita */
 export const firstIssue = (err: z.ZodError): string => {

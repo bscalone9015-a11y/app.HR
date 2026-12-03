@@ -121,6 +121,8 @@ richiedono la sessione.
 | POST | `/api/auth/login` | `{ username, password }` → cookie di sessione |
 | POST | `/api/auth/logout` | Chiude la sessione |
 | GET | `/api/auth/me` | Utente corrente |
+| POST | `/api/onboarding` | Questionario iniziale `{ phone, email, profile?, newOperators? }` |
+| GET | `/api/departments` | Organigramma (reparti, mansioni, postazioni) per il questionario |
 | POST | `/api/auth/password` | `{ currentPassword, newPassword }` |
 | GET | `/api/state` | Snapshot filtrato sul perimetro dell'utente |
 | GET | `/api/events` | Stream SSE: evento `change` con la nuova versione dello stato |
@@ -137,7 +139,7 @@ richiedono la sessione.
 | GET | `/api/hr/kpis?department=` | KPI HR (`ALL` o id reparto) |
 | GET | `/api/hr/export.csv?department=` | `buste_paga_kpi_hr.csv` |
 | GET | `/api/hr/export.json?department=` | `estrazione_dati_hr_paghe.json` |
-| GET / POST | `/api/users` | Elenco / creazione account (HR) |
+| GET / POST | `/api/users` | Elenco / creazione account (HR): telefono ed e-mail obbligatori |
 | PATCH | `/api/users/:id` | `{ active?, password? }` (HR) |
 | POST | `/api/notifications/read` | Segna come lette le notifiche del lavoratore |
 | POST | `/api/notifications/test-reminder` | Promemoria turno di prova (solo `DEMO_MODE`) |
@@ -163,6 +165,19 @@ richiedono la sessione.
 - **Calendario**: il dipendente vede i giorni da lunedì a venerdì con gli assenti del reparto (solo numeri,
   mai i nomi dei colleghi) e il massimo consentito; selezionando un giorno vede turno e disponibilità e
   solo allora può inviare la richiesta, con un avviso se verrà rifiutata in automatico.
+- **Questionario iniziale**: al primo accesso di ogni account (dopo l'installazione) l'app chiede, prima di tutto il resto:
+  - a tutti: **telefono ed e-mail**, validati e salvati sull'account e nel listone;
+  - al dipendente: conferma o correzione dei propri dati nel listone (nome, reparto, mansione, postazione,
+    abilitazioni). Un cambio di reparto sposta anche le richieste aperte;
+  - al caporeparto: verifica del listone del reparto e aggiunta degli operatori mancanti (matricola, nome,
+    mansione, postazione), in un'unica transazione.
+  Nel listone e in Utenti & Accessi si vede chi ha ancora il questionario da compilare.
+- **Account**: alla creazione di un accesso telefono ed e-mail sono obbligatori (il telefono viene normalizzato,
+  es. `0039 333 123.4567` → `+393331234567`).
+- **Calendario assenze (caporeparto e HR)**: calendario lun–ven del reparto, consultabile da 6 mesi prima a 6 mesi
+  dopo. Per ogni giorno mostra assenti/massimo; selezionando un giorno si vede l'elenco nominativo degli assenti
+  (causale, periodo, stato della richiesta, turno). Si scorre giorno per giorno con le frecce, la tastiera o lo
+  swipe sul telefono.
 - **Notifiche al lavoratore** (campanella in alto, avviso a comparsa e, se autorizzato, notifica di sistema):
   - **rifiuti**: rifiuto automatico (10% o preavviso), richiesta rifiutata dal caporeparto, giustificativa o
     straordinario rifiutati, sempre con il motivo;
@@ -186,6 +201,8 @@ richiedono la sessione.
 | Rifiuto automatico 10% | Stesso utente → tocca uno dei giorni arancioni 2/2 (tra 5 e 7 giorni lavorativi) → Rifiutato (Auto 10%) |
 | Rifiuto per preavviso | Stesso utente → tocca il giorno lavorativo successivo → Permesso ROL → Rifiutato (Auto preavviso) |
 | Reparto piccolo | `emp-89441` Valentina Barbieri (QUALITA', 10 operatori, max 1) → collega in malattia fino a 3 giorni lavorativi da oggi → giorni pieni. MANUTENZIONE ha 8 operatori: ammesso comunque 1 assente |
+| Questionario | Primo accesso con qualsiasi account → contatti, poi dati del listone (dipendente) o verifica listone e aggiunta operatori (`capo.presse`) |
+| Calendario assenze | `capo.presse` › Calendario assenze → frecce ‹ › o swipe per scorrere i giorni; tra 5 e 7 giorni lavorativi ci sono 2 assenti su 2 |
 | Notifiche | Dopo un rifiuto la campanella mostra il contatore; aprendola si vede il prossimo promemoria turno e il pulsante «Prova promemoria turno» |
 | Rifiuto live | Due finestre: `emp-89421` invia Ferie, `capo.presse` › Permessi → Rifiuta → al dipendente arriva subito la notifica |
 | Aggiornamento live | Due finestre (una in incognito): `emp-89473` (Riccardo Serra) e `capo.office`. La richiesta inviata dal dipendente compare subito al caporeparto |

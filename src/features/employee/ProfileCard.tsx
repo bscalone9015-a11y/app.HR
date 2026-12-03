@@ -28,6 +28,8 @@ export function ProfileCard({ employee, department }: { employee: Employee; depa
             <div><dt className="inline text-slate-500">Mansione: </dt><dd className="inline font-medium">{employee.role}</dd></div>
             <div><dt className="inline text-slate-500">Postazione: </dt><dd className="inline font-mono font-medium">{employee.station}</dd></div>
             <div><dt className="inline text-slate-500">Caporeparto: </dt><dd className="inline font-medium">{department.lead}</dd></div>
+            {employee.phone && <div><dt className="inline text-slate-500">Telefono: </dt><dd className="inline font-medium">{employee.phone}</dd></div>}
+            {employee.email && <div className="min-w-0 break-all"><dt className="inline text-slate-500">E-mail: </dt><dd className="inline font-medium">{employee.email}</dd></div>}
           </dl>
         </div>
       </div>

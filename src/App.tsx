@@ -7,6 +7,7 @@ import { LoginPage } from './features/auth/LoginPage';
 import { NotificationBell } from './features/notifications/NotificationBell';
 import { EmployeeView } from './features/employee/EmployeeView';
 import { ManagerView } from './features/manager/ManagerView';
+import { OnboardingWizard } from './features/onboarding/OnboardingWizard';
 import { useApp } from './store/appStore';
 
 type View = 'manage' | 'employee';
@@ -83,6 +84,9 @@ function Workspace() {
         )}
       </Splash>
     );
+
+  // primo accesso: questionario iniziale prima di entrare nell'app
+  if (!user.onboarded) return <OnboardingWizard user={user} />;
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 dark:text-slate-100">

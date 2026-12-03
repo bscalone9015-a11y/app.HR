@@ -25,6 +25,7 @@ import type {
   LeaveDecisionInput,
   LeaveInput,
   Notice,
+  OnboardingInput,
   ScanInput,
   ShiftInput,
   UpdateUserInput,
@@ -32,7 +33,7 @@ import type {
 } from '../src/domain/api';
 import type { AttendanceRecord, DepartmentId, Employee, Justification, LeaveRequest, NotificationKind, OvertimeDecision, ScanEvent, WeekPlan } from '../src/domain/types';
 import { formatDate, nowHHMM, rangesOverlap, toISODate, uid, weekDayOf } from '../src/lib/dates';
-import { hashPassword, verifyPassword } from './auth';
+import { hashPassword, toSessionUser, verifyPassword } from './auth';
 import { repo, transaction, type Db, type UserRecord } from './db';
 
 export type Clock = () => Date;
@@ -76,6 +77,9 @@ export const toAccount = (u: UserRecord): UserAccount => ({
   role: u.role,
   employeeId: u.employeeId,
   department: u.department,
+  phone: u.phone,
+  email: u.email,
+  onboarded: !!u.onboardedAt,
   active: u.active,
   createdAt: u.createdAt,
 });
@@ -101,6 +105,58 @@ export function createServices(db: Db, clock: Clock) {
   };
   const requireDepartment = (actor: SessionUser, dept: DepartmentId) => {
     if (!canAccessDepartment(actor, dept)) throw forbidden('Il reparto non rientra nel tuo perimetro.');
+  };
+
+  /** Inserisce o aggiorna un lavoratore del listone (da chiamare dentro una transazione) */
+  const saveEmployee = (actor: SessionUser, input: EmployeeInput): ServiceResult<Employee> => {
+    requireCap(actor, 'roster.manage');
+    const code = input.code.trim().toUpperCase();
+    const name = input.name.trim();
+    const existing = input.id ? repo.employee(db, input.id) : undefined;
+    if (input.id && !existing) throw notFound('Lavoratore');
+    if (existing) requireDepartment(actor, existing.department);
+    requireDepartment(actor, input.department);
+    const clash = repo.employees(db).find((e) => e.code === code && e.id !== existing?.id);
+    if (clash) throw new AppError(409, 'Matricola duplicata', `${code} è già assegnata a ${clash.name}.`);
+    if (!repo.department(db, input.department)) throw notFound('Reparto');
+
+    // i dati di busta paga restano di competenza HR
+    const payroll = can(actor, 'payroll.edit')
+      ? { monthlyHours: input.monthlyHours, sicknessHours: input.sicknessHours, otherAbsenceHours: input.otherAbsenceHours, overtimeHours: input.overtimeHours, balances: input.balances }
+      : existing
+        ? { monthlyHours: existing.monthlyHours, sicknessHours: existing.sicknessHours, otherAbsenceHours: existing.otherAbsenceHours, overtimeHours: existing.overtimeHours, balances: existing.balances }
+        : PAYROLL_DEFAULTS;
+    // contatti e questionario restano quelli dichiarati dal lavoratore
+    const employee: Employee = {
+      ...input,
+      ...payroll,
+      code,
+      name,
+      id: existing?.id ?? code.toLowerCase(),
+      phone: existing?.phone,
+      email: existing?.email,
+      onboardedAt: existing?.onboardedAt,
+    };
+    writeEmployee(employee, existing);
+    repo.audit(db, existing ? 'employee.updated' : 'employee.created', { id: employee.id, code }, nowIso(), actor.id);
+    return {
+      result: employee,
+      notice: { kind: 'success', title: existing ? 'Lavoratore aggiornato' : 'Lavoratore aggiunto', message: `${name} (${code}) — ${employee.department}` },
+    };
+  };
+
+  /** Scrittura del lavoratore con gli effetti collegati: turni iniziali, cambio reparto, nome dell'account */
+  const writeEmployee = (employee: Employee, existing?: Employee) => {
+    repo.upsertEmployee(db, employee);
+    if (!existing) {
+      const plan: WeekPlan = { Lun: 'G', Mar: 'G', Mer: 'G', Gio: 'G', Ven: 'G', Sab: 'R', Dom: 'R' };
+      for (const [day, c] of Object.entries(plan)) repo.setShift(db, employee.id, day as keyof WeekPlan, c);
+    } else if (existing.department !== employee.department) {
+      // le richieste attive seguono il lavoratore nel nuovo reparto
+      repo.moveEmployeeRequests(db, employee.id, employee.department);
+      repo.moveEmployeeJustifications(db, employee.id, employee.department);
+    }
+    for (const u of repo.users(db)) if (u.employeeId === employee.id && u.displayName !== employee.name) repo.updateUserProfile(db, u.id, employee.name, u.department);
   };
 
   return {
@@ -291,42 +347,7 @@ export function createServices(db: Db, clock: Clock) {
     },
 
     upsertEmployee(actor: SessionUser, input: EmployeeInput): ServiceResult<Employee> {
-      return transaction(db, () => {
-        requireCap(actor, 'roster.manage');
-        const code = input.code.trim().toUpperCase();
-        const name = input.name.trim();
-        const existing = input.id ? repo.employee(db, input.id) : undefined;
-        if (input.id && !existing) throw notFound('Lavoratore');
-        if (existing) requireDepartment(actor, existing.department);
-        requireDepartment(actor, input.department);
-        const clash = repo.employees(db).find((e) => e.code === code && e.id !== existing?.id);
-        if (clash) throw new AppError(409, 'Matricola duplicata', `${code} è già assegnata a ${clash.name}.`);
-        if (!repo.department(db, input.department)) throw notFound('Reparto');
-
-        // i dati di busta paga restano di competenza HR
-        const payroll = can(actor, 'payroll.edit')
-          ? { monthlyHours: input.monthlyHours, sicknessHours: input.sicknessHours, otherAbsenceHours: input.otherAbsenceHours, overtimeHours: input.overtimeHours, balances: input.balances }
-          : existing
-            ? { monthlyHours: existing.monthlyHours, sicknessHours: existing.sicknessHours, otherAbsenceHours: existing.otherAbsenceHours, overtimeHours: existing.overtimeHours, balances: existing.balances }
-            : PAYROLL_DEFAULTS;
-        const employee: Employee = { ...input, ...payroll, code, name, id: existing?.id ?? code.toLowerCase() };
-        repo.upsertEmployee(db, employee);
-        if (!existing) {
-          const plan: WeekPlan = { Lun: 'G', Mar: 'G', Mer: 'G', Gio: 'G', Ven: 'G', Sab: 'R', Dom: 'R' };
-          for (const [day, c] of Object.entries(plan)) repo.setShift(db, employee.id, day as keyof WeekPlan, c);
-        } else if (existing.department !== employee.department) {
-          // le richieste attive seguono il lavoratore nel nuovo reparto
-          repo.moveEmployeeRequests(db, employee.id, employee.department);
-          repo.moveEmployeeJustifications(db, employee.id, employee.department);
-        }
-        // il nome dell'account segue l'anagrafica
-        for (const u of repo.users(db)) if (u.employeeId === employee.id && u.displayName !== name) repo.updateUserProfile(db, u.id, name, u.department);
-        repo.audit(db, existing ? 'employee.updated' : 'employee.created', { id: employee.id, code }, nowIso(), actor.id);
-        return {
-          result: employee,
-          notice: { kind: 'success', title: existing ? 'Lavoratore aggiornato' : 'Lavoratore aggiunto', message: `${name} (${code}) — ${employee.department}` },
-        };
-      });
+      return transaction(db, () => saveEmployee(actor, input));
     },
 
     setShift(actor: SessionUser, input: ShiftInput): ServiceResult {
@@ -409,6 +430,68 @@ export function createServices(db: Db, clock: Clock) {
     },
 
     // ------------------------------------------------------------------ account
+    // ------------------------------------------------------------------ questionario iniziale
+    /**
+     * Questionario del primo accesso: contatti dell'account (tutti i ruoli), dati del listone
+     * confermati dal lavoratore, operatori mancanti segnalati dal caporeparto.
+     */
+    completeOnboarding(actor: SessionUser, input: OnboardingInput): ServiceResult<SessionUser> {
+      return transaction(db, () => {
+        const user = repo.user(db, actor.id);
+        if (!user) throw notFound('Utente');
+        const now = nowIso();
+        const changes: string[] = [];
+
+        if (user.role === 'DIPENDENTE') {
+          const p = input.profile;
+          if (!p) throw new AppError(400, 'Dati mancanti', 'Conferma i tuoi dati del listone.');
+          const e = getEmployee(user.employeeId ?? '');
+          const dept = repo.department(db, p.department);
+          if (!dept) throw notFound('Reparto');
+          // mansione e postazione tra quelle del reparto (o quelle già assegnate)
+          if (!dept.roles.includes(p.role) && p.role !== e.role) throw new AppError(400, 'Mansione non valida', `Scegli una mansione del reparto ${dept.id}.`);
+          if (!dept.stations.includes(p.station) && p.station !== e.station) throw new AppError(400, 'Postazione non valida', `Scegli una postazione del reparto ${dept.id}.`);
+          const next: Employee = { ...e, name: p.name, department: p.department, role: p.role, station: p.station, certs: p.certs, phone: input.phone, email: input.email, onboardedAt: now };
+          if (next.department !== e.department) changes.push(`reparto ${e.department} → ${next.department}`);
+          if (next.role !== e.role) changes.push(`mansione ${next.role}`);
+          if (next.station !== e.station) changes.push(`postazione ${next.station}`);
+          writeEmployee(next, e);
+          repo.audit(db, 'onboarding.employee', { id: e.id, changes }, now, actor.id);
+        }
+
+        let added = 0;
+        if (user.role === 'CAPOREPARTO' && user.department) {
+          const dept = repo.department(db, user.department);
+          if (!dept) throw notFound('Reparto');
+          for (const op of input.newOperators ?? []) {
+            saveEmployee(actor, {
+              code: op.code,
+              name: op.name,
+              department: dept.id,
+              role: op.role,
+              station: op.station,
+              certs: [],
+              status: 'In Servizio',
+              ...PAYROLL_DEFAULTS,
+            });
+            added++;
+          }
+        }
+
+        repo.setUserContacts(db, user.id, input.phone, input.email, now);
+        repo.audit(db, 'onboarding.completed', { role: user.role, added }, now, actor.id);
+        const updated = repo.user(db, user.id) as UserRecord;
+        const parts = [
+          changes.length ? `Listone aggiornato: ${changes.join(', ')}.` : user.role === 'DIPENDENTE' ? 'Dati del listone confermati.' : '',
+          added ? `${added} ${added === 1 ? 'operatore aggiunto' : 'operatori aggiunti'} al listone.` : '',
+        ].filter(Boolean);
+        return {
+          result: toSessionUser(updated),
+          notice: { kind: 'success', title: 'Questionario completato', message: parts.join(' ') || 'Contatti salvati.' },
+        };
+      });
+    },
+
     listUsers(actor: SessionUser): UserAccount[] {
       requireCap(actor, 'users.manage');
       return repo.users(db).map(toAccount);
@@ -435,8 +518,15 @@ export function createServices(db: Db, clock: Clock) {
           department: input.role === 'CAPOREPARTO' ? input.department : undefined,
           active: true,
           createdAt: nowIso(),
+          phone: input.phone,
+          email: input.email,
         };
         repo.insertUser(db, user);
+        // i contatti dell'account compaiono anche nel listone
+        if (user.employeeId) {
+          const e = getEmployee(user.employeeId);
+          repo.upsertEmployee(db, { ...e, phone: input.phone, email: input.email });
+        }
         repo.audit(db, 'user.created', { id: user.id, username: user.username, role: user.role }, user.createdAt, actor.id);
         return { result: toAccount(user), notice: { kind: 'success', title: 'Accesso creato', message: `${user.username} (${user.role})` } };
       });

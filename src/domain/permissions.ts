@@ -24,6 +24,8 @@ export const CAPABILITIES = [
   'roster.manage',
   /** Assegnare e modificare turni */
   'shifts.manage',
+  /** Calendario degli assenti del reparto, con i nomi */
+  'absences.view',
   /** Approvare/rifiutare straordinari */
   'overtime.decide',
   /** Vedere il doppio check presenze del reparto */
@@ -48,6 +50,7 @@ export type Capability = (typeof CAPABILITIES)[number];
 const LEAD_CAPS: Capability[] = [
   'manager.view',
   'leave.decide',
+  'absences.view',
   'justification.decide',
   'roster.manage',
   'shifts.manage',
@@ -72,6 +75,10 @@ export interface SessionUser {
   employeeId?: string;
   /** Reparto gestito (obbligatorio per CAPOREPARTO) */
   department?: DepartmentId;
+  phone?: string;
+  email?: string;
+  /** Questionario iniziale compilato (al primo accesso) */
+  onboarded: boolean;
 }
 
 export const can = (user: Pick<SessionUser, 'role'> | null | undefined, cap: Capability): boolean =>

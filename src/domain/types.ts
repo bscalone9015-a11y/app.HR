@@ -48,6 +48,11 @@ export interface Employee {
   otherAbsenceHours: number;
   overtimeHours: number;
   balances: Balances;
+  /** Contatti (dal questionario iniziale o dalla creazione dell'account) */
+  phone?: string;
+  email?: string;
+  /** Data di compilazione del questionario iniziale */
+  onboardedAt?: string;
 }
 
 export const LEAVE_TYPES = [

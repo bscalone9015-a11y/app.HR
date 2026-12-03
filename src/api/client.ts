@@ -15,11 +15,12 @@ import type {
   LeaveInput,
   MutationResponse,
   Notice,
+  OnboardingInput,
   ScanInput,
   ShiftInput,
   Snapshot,
 } from '../domain/api';
-import type { DepartmentId } from '../domain/types';
+import type { Department, DepartmentId } from '../domain/types';
 
 const BASE = '/api';
 
@@ -69,12 +70,14 @@ export const api = {
   login: (b: LoginInput) => request<MeResponse>('POST', '/auth/login', b, { silent401: true }),
   logout: () => request<{ ok: true }>('POST', '/auth/logout', {}),
   changePassword: (b: ChangePasswordInput): Mut => request('POST', '/auth/password', b),
+  completeOnboarding: (b: OnboardingInput): Mut => request('POST', '/onboarding', b),
   // account (HR)
   users: () => request<UserAccount[]>('GET', '/users'),
   createUser: (b: CreateUserInput): Mut => request('POST', '/users', b),
   updateUser: (id: string, b: UpdateUserInput): Mut => request('PATCH', `/users/${enc(id)}`, b),
 
   state: () => request<Snapshot>('GET', '/state'),
+  departments: () => request<Department[]>('GET', '/departments'),
   submitLeave: (b: LeaveInput): Mut => request('POST', '/leave-requests', b),
   decideLeave: (id: string, b: LeaveDecisionInput): Mut => request('POST', `/leave-requests/${enc(id)}/decision`, b),
   submitJustification: (b: JustificationInput): Mut => request('POST', '/justifications', b),

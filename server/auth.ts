@@ -48,6 +48,9 @@ export const toSessionUser = (u: UserRecord): SessionUser => ({
   role: u.role,
   employeeId: u.employeeId,
   department: u.department,
+  phone: u.phone,
+  email: u.email,
+  onboarded: !!u.onboardedAt,
 });
 
 export function createSession(db: Db, userId: string, now: Date): { token: string; expires: Date } {

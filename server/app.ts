@@ -43,6 +43,7 @@ import {
   leaveDecisionSchema,
   leaveSchema,
   loginSchema,
+  onboardingSchema,
   scanSchema,
   shiftSchema,
   updateUserSchema,
@@ -189,11 +190,17 @@ export function createApp({ db, clock = () => new Date(), demo = false, staticDi
     res.json(body);
   });
 
+  app.post('/api/onboarding', mutation(onboardingSchema, (b, a) => services.completeOnboarding(a, b)));
   app.post('/api/auth/password', mutation(changePasswordSchema, (b, actor) => services.changeOwnPassword(actor, b)));
 
   // ---------------------------------------------------------------- lettura
   app.get('/api/state', (_req, res) => {
     res.json(snapshotFor(actorOf(res)));
+  });
+
+  /** Organigramma (reparti, mansioni, postazioni): serve al questionario iniziale */
+  app.get('/api/departments', (_req, res) => {
+    res.json(repo.departments(db));
   });
 
   app.get('/api/events', (req, res) => {

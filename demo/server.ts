@@ -35,6 +35,7 @@ import {
   leaveDecisionSchema,
   leaveSchema,
   loginSchema,
+  onboardingSchema,
   scanSchema,
   shiftSchema,
   updateUserSchema,
@@ -43,13 +44,13 @@ import { AppError, createServices, type ServiceResult } from '../server/services
 import { DatabaseSync, loadSqlite } from './sqlite';
 
 /** Versione dei dati demo: se cambia, i dati salvati nel browser vengono rigenerati */
-const DATA_VERSION = 'v4';
+const DATA_VERSION = 'v5';
 const DB_KEY = `workshift-demo-db-${DATA_VERSION}`;
 const VERSION_KEY = `workshift-demo-version-${DATA_VERSION}`;
 const TOKEN_KEY = `workshift-demo-session-${DATA_VERSION}`;
 /** Numero di salvataggi: ogni scheda si riallinea se un'altra ha salvato dopo di lei */
 const REV_KEY = `workshift-demo-rev-${DATA_VERSION}`;
-const OLD_KEYS = ['workshift-demo-db', 'workshift-demo-version', 'workshift-demo-rev', ...['db', 'version', 'rev'].map((k) => `workshift-demo-${k}-v3`)];
+const OLD_KEYS = ['workshift-demo-db', 'workshift-demo-version', 'workshift-demo-rev', ...['v3', 'v4'].flatMap((v) => ['db', 'version', 'rev', 'session'].map((k) => `workshift-demo-${k}-${v}`))];
 
 const store = {
   get: (s: Storage | undefined, k: string) => {
@@ -230,6 +231,7 @@ export async function startDemoServer() {
       if (path === '/api/auth/me') return json({ user: a } satisfies MeResponse);
       if (path === '/api/state') return json(snapshotFor(a));
       if (path === '/api/users') return json(services.listUsers(a));
+      if (path === '/api/departments') return json(repo.departments(db));
       if (path === '/api/hr/kpis') {
         need(a, 'payroll.view');
         const { filter, kpis } = hrKpis(query);
@@ -246,6 +248,7 @@ export async function startDemoServer() {
       }
     }
     if (method === 'POST') {
+      if (path === '/api/onboarding') return mutation(a, services.completeOnboarding(a, parse(onboardingSchema, body)));
       if (path === '/api/auth/password') return mutation(a, services.changeOwnPassword(a, parse(changePasswordSchema, body)));
       if (path === '/api/leave-requests') return mutation(a, services.submitLeave(a, parse(leaveSchema, body)), 201);
       if (m(/^\/api\/leave-requests\/([^/]+)\/decision$/))

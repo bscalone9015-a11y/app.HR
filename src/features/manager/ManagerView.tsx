@@ -6,6 +6,7 @@ import { ABSENCE_THRESHOLD } from '../../domain/constants';
 import { detectOvertime, isAutoRejected } from '../../domain/rules';
 import type { DepartmentId } from '../../domain/types';
 import { useApp } from '../../store/appStore';
+import { AbsenceCalendar } from './AbsenceCalendar';
 import { AnalyticsPanel } from './AnalyticsPanel';
 import { ApprovalsPanel } from './ApprovalsPanel';
 import { DoubleCheckPanel } from './DoubleCheckPanel';
@@ -19,6 +20,7 @@ import { UsersPanel } from './UsersPanel';
 /** Sezioni della vista di gestione, ciascuna legata a un permesso */
 const TABS = [
   { id: 'approvals', label: 'Permessi & Giustificative', cap: 'leave.decide' },
+  { id: 'calendar', label: 'Calendario assenze', cap: 'absences.view' },
   { id: 'roster', label: 'Listone Reparto', cap: 'roster.manage' },
   { id: 'overtime', label: 'Straordinari', cap: 'overtime.decide' },
   { id: 'checks', label: 'Doppio Check', cap: 'attendance.view' },
@@ -104,6 +106,7 @@ export function ManagerView({ user }: { user: SessionUser }) {
       </nav>
 
       {active === 'approvals' && <ApprovalsPanel deptId={deptId} />}
+      {active === 'calendar' && <AbsenceCalendar deptId={deptId} />}
       {active === 'roster' && <RosterPanel department={department} user={user} />}
       {active === 'overtime' && <OvertimePanel deptId={deptId} />}
       {active === 'checks' && <DoubleCheckPanel deptId={deptId} />}

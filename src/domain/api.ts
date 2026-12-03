@@ -150,6 +150,8 @@ export interface CreateUserInput {
   username: string;
   displayName: string;
   password: string;
+  phone: string;
+  email: string;
   role: Role;
   employeeId?: string;
   department?: DepartmentId;
@@ -158,4 +160,31 @@ export interface CreateUserInput {
 export interface UpdateUserInput {
   active?: boolean;
   password?: string;
+}
+
+// ------------------------------------------------------------------ questionario iniziale
+/** Dati del listone confermati o corretti dal lavoratore */
+export interface OnboardingProfile {
+  name: string;
+  department: DepartmentId;
+  role: string;
+  station: string;
+  certs: string[];
+}
+
+/** Operatore mancante segnalato dal caporeparto */
+export interface NewOperatorInput {
+  code: string;
+  name: string;
+  role: string;
+  station: string;
+}
+
+export interface OnboardingInput {
+  phone: string;
+  email: string;
+  /** Solo dipendente */
+  profile?: OnboardingProfile;
+  /** Solo caporeparto: operatori da aggiungere al listone del reparto */
+  newOperators?: NewOperatorInput[];
 }

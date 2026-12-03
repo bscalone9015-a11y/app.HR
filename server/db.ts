@@ -195,6 +195,15 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX idx_notifications_employee ON notifications(employee_id, created_at DESC);
   `,
+  // v5 — contatti obbligatori sugli account e questionario iniziale al primo accesso
+  `
+  ALTER TABLE users ADD COLUMN phone TEXT;
+  ALTER TABLE users ADD COLUMN email TEXT;
+  ALTER TABLE users ADD COLUMN onboarded_at TEXT;
+  ALTER TABLE employees ADD COLUMN phone TEXT;
+  ALTER TABLE employees ADD COLUMN email TEXT;
+  ALTER TABLE employees ADD COLUMN onboarded_at TEXT;
+  `,
 ];
 
 export interface UserRecord {
@@ -207,6 +216,10 @@ export interface UserRecord {
   department?: DepartmentId;
   active: boolean;
   createdAt: string;
+  phone?: string;
+  email?: string;
+  /** Questionario iniziale compilato */
+  onboardedAt?: string;
 }
 
 export function openDatabase(path: string): Db {
@@ -276,6 +289,9 @@ const toEmployee = (r: Row): Employee => ({
   otherAbsenceHours: num(r.other_absence_hours),
   overtimeHours: num(r.overtime_hours),
   balances: { vacationHours: num(r.vacation_hours), rolHours: num(r.rol_hours), law104Hours: num(r.law104_hours) },
+  phone: str(r.phone),
+  email: str(r.email),
+  onboardedAt: str(r.onboarded_at),
 });
 
 const toRequest = (r: Row): LeaveRequest => ({
@@ -389,18 +405,19 @@ export const repo = {
     db
       .prepare(
         `INSERT INTO employees (id, code, name, department, role, station, certs, status, monthly_hours, sickness_hours,
-           other_absence_hours, overtime_hours, vacation_hours, rol_hours, law104_hours, sort_order)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM employees)))
+           other_absence_hours, overtime_hours, vacation_hours, rol_hours, law104_hours, phone, email, onboarded_at, sort_order)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM employees)))
          ON CONFLICT(id) DO UPDATE SET code = excluded.code, name = excluded.name, department = excluded.department,
            role = excluded.role, station = excluded.station, certs = excluded.certs, status = excluded.status,
            monthly_hours = excluded.monthly_hours, sickness_hours = excluded.sickness_hours,
            other_absence_hours = excluded.other_absence_hours, overtime_hours = excluded.overtime_hours,
-           vacation_hours = excluded.vacation_hours, rol_hours = excluded.rol_hours, law104_hours = excluded.law104_hours`,
+           vacation_hours = excluded.vacation_hours, rol_hours = excluded.rol_hours, law104_hours = excluded.law104_hours,
+           phone = excluded.phone, email = excluded.email, onboarded_at = excluded.onboarded_at`,
       )
       .run(
         e.id, e.code, e.name, e.department, e.role, e.station, JSON.stringify(e.certs), e.status, e.monthlyHours,
         e.sicknessHours, e.otherAbsenceHours, e.overtimeHours, e.balances.vacationHours, e.balances.rolHours,
-        e.balances.law104Hours, order ?? null,
+        e.balances.law104Hours, e.phone ?? null, e.email ?? null, e.onboardedAt ?? null, order ?? null,
       ),
 
   insertRequest: (db: Db, r: LeaveRequest) =>
@@ -502,10 +519,16 @@ export const repo = {
   insertUser: (db: Db, u: UserRecord) =>
     db
       .prepare(
-        `INSERT INTO users (id, username, display_name, password_hash, role, employee_id, department, active, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO users (id, username, display_name, password_hash, role, employee_id, department, active, created_at, phone, email, onboarded_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(u.id, u.username, u.displayName, u.passwordHash, u.role, u.employeeId ?? null, u.department ?? null, u.active ? 1 : 0, u.createdAt),
+      .run(
+        u.id, u.username, u.displayName, u.passwordHash, u.role, u.employeeId ?? null, u.department ?? null, u.active ? 1 : 0, u.createdAt,
+        u.phone ?? null, u.email ?? null, u.onboardedAt ?? null,
+      ),
+  /** Contatti dell'account; con onboardedAt segna il questionario come compilato */
+  setUserContacts: (db: Db, id: string, phone: string, email: string, onboardedAt?: string) =>
+    db.prepare('UPDATE users SET phone = ?, email = ?, onboarded_at = COALESCE(?, onboarded_at) WHERE id = ?').run(phone, email, onboardedAt ?? null, id),
   setUserPassword: (db: Db, id: string, hash: string) => db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hash, id),
   setUserActive: (db: Db, id: string, active: boolean) => db.prepare('UPDATE users SET active = ? WHERE id = ?').run(active ? 1 : 0, id),
   /** Allinea il reparto di un caporeparto o il nome visualizzato */
@@ -539,6 +562,9 @@ function toUser(r: Row): UserRecord {
     department: str(r.department) as DepartmentId | undefined,
     active: Boolean(r.active),
     createdAt: String(r.created_at),
+    phone: str(r.phone),
+    email: str(r.email),
+    onboardedAt: str(r.onboarded_at),
   };
 }
 
