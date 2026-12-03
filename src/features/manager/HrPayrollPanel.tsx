@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
-import { buildPayrollCsv, buildPayrollJson, downloadFile } from '../../domain/export';
+import { api, ApiError } from '../../api/client';
+import { downloadBlob } from '../../lib/download';
 import { computeHrKpis, departmentAbsenteeism } from '../../domain/rules';
 import { DEPARTMENT_IDS, type DepartmentId } from '../../domain/types';
 import { useApp } from '../../store/appStore';
@@ -26,14 +27,19 @@ export function HrPayrollPanel({ deptId }: { deptId: DepartmentId }) {
     return total ? (absent / total) * 100 : 0;
   }, [filter, departments, employees, requests]);
 
-  const exportCsv = () => {
-    downloadFile('buste_paga_kpi_hr.csv', buildPayrollCsv(kpis), 'text/csv;charset=utf-8');
-    toast.success('Export CSV completato', 'buste_paga_kpi_hr.csv');
+  // L'export è generato dal server sui dati del database
+  const exportFile = async (format: 'csv' | 'json') => {
+    const filename = format === 'csv' ? 'buste_paga_kpi_hr.csv' : 'estrazione_dati_hr_paghe.json';
+    try {
+      downloadBlob(filename, await api.exportPayroll(format, filter));
+      toast.success(`Export ${format.toUpperCase()} completato`, filename);
+    } catch (err) {
+      const n = err instanceof ApiError ? err.notice : { title: 'Export non riuscito', message: undefined };
+      toast.error(n.title, n.message);
+    }
   };
-  const exportJson = () => {
-    downloadFile('estrazione_dati_hr_paghe.json', buildPayrollJson(kpis, filter, new Date().toISOString()), 'application/json');
-    toast.success('Export JSON completato', 'estrazione_dati_hr_paghe.json');
-  };
+  const exportCsv = () => void exportFile('csv');
+  const exportJson = () => void exportFile('json');
 
   return (
     <div className="space-y-4">

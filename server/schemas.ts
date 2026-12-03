@@ -1,0 +1,82 @@
+// Validazione degli input HTTP: nessun dato raggiunge i servizi senza passare da qui
+import { z } from 'zod';
+import { CERTIFICATIONS } from '../src/domain/constants';
+import {
+  DEPARTMENT_IDS,
+  EMPLOYEE_STATUSES,
+  JUSTIFICATION_REASONS,
+  LEAVE_TYPES,
+  SHIFT_CODES,
+  WEEK_DAYS,
+} from '../src/domain/types';
+
+const isoDate = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, 'Data nel formato AAAA-MM-GG')
+  .refine((s) => !Number.isNaN(Date.parse(s)), 'Data non valida');
+const hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Orario nel formato HH:MM');
+const hours = z.number().finite().min(0).max(10_000);
+const id = z.string().trim().min(1).max(64);
+
+export const leaveSchema = z.object({
+  employeeId: id,
+  type: z.enum(LEAVE_TYPES),
+  startDate: isoDate,
+  endDate: isoDate,
+  notes: z.string().max(500).default(''),
+});
+
+export const decisionSchema = z.object({ decision: z.enum(['Approvato', 'Rifiutato']) });
+export const leaveDecisionSchema = decisionSchema.extend({ reason: z.string().max(500).optional() });
+
+export const justificationSchema = z.object({
+  employeeId: id,
+  date: isoDate,
+  anomaly: z.enum(['Mancata Uscita', 'Mancato Ingresso']),
+  reason: z.enum(JUSTIFICATION_REASONS),
+  actualTime: hhmm,
+  notes: z.string().max(500).default(''),
+});
+
+export const scanSchema = z.object({
+  employeeId: id,
+  target: z.enum(['TORNELLO', 'TOTEM']),
+  token: z.string().regex(/^[A-F0-9]{8,32}$/, 'Token QR non valido'),
+  station: z.string().trim().max(64).optional(),
+});
+
+export const employeeSchema = z.object({
+  id: id.optional(),
+  code: z
+    .string()
+    .trim()
+    .transform((s) => s.toUpperCase())
+    .pipe(z.string().regex(/^EMP-\d{3,10}$/, 'Matricola nel formato EMP-12345')),
+  name: z.string().trim().min(2, 'Nome obbligatorio').max(120),
+  department: z.enum(DEPARTMENT_IDS),
+  role: z.string().trim().min(1, 'Mansione obbligatoria').max(120),
+  station: z.string().trim().min(1, 'Postazione obbligatoria').max(64),
+  certs: z.array(z.enum(CERTIFICATIONS)).max(CERTIFICATIONS.length).transform((c) => [...new Set(c)]),
+  status: z.enum(EMPLOYEE_STATUSES),
+  monthlyHours: hours,
+  sicknessHours: hours,
+  otherAbsenceHours: hours,
+  overtimeHours: hours,
+  balances: z.object({ vacationHours: hours, rolHours: hours, law104Hours: hours }),
+});
+
+export const shiftSchema = z.object({
+  employeeId: id,
+  day: z.enum(WEEK_DAYS),
+  code: z.enum(SHIFT_CODES),
+});
+
+export const hrFilterSchema = z.object({
+  department: z.union([z.literal('ALL'), z.enum(DEPARTMENT_IDS)]).default('ALL'),
+});
+
+/** Primo messaggio di errore leggibile di una validazione fallita */
+export const firstIssue = (err: z.ZodError): string => {
+  const i = err.issues[0];
+  return i ? `${i.path.join('.') || 'richiesta'}: ${i.message}` : 'Richiesta non valida';
+};

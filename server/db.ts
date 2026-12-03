@@ -1,0 +1,415 @@
+// ---------------------------------------------------------------------------
+// Persistenza SQLite (modulo nativo node:sqlite, nessuna dipendenza da compilare).
+// Schema versionato con PRAGMA user_version; tutte le query sono parametrizzate.
+// ---------------------------------------------------------------------------
+import { mkdirSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname } from 'node:path';
+import type { DatabaseSync as DatabaseSyncType } from 'node:sqlite';
+import type {
+  AttendanceRecord,
+  Department,
+  DepartmentId,
+  Employee,
+  Justification,
+  LeaveRequest,
+  OvertimeDecision,
+  ScanEvent,
+  ShiftCode,
+  WeekDay,
+  WeekPlan,
+} from '../src/domain/types';
+import type { SeedData } from '../src/domain/seed';
+
+// Caricato con require: Vite/Vitest riscrivono `node:sqlite` in `sqlite` e non lo risolvono
+const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
+
+export type Db = DatabaseSyncType;
+
+export interface AppData extends SeedData {
+  overtimeDecisions: Record<string, OvertimeDecision>;
+  scans: ScanEvent[];
+}
+
+const MIGRATIONS: string[] = [
+  // v1 — schema iniziale
+  `
+  CREATE TABLE departments (
+    id              TEXT PRIMARY KEY,
+    lead            TEXT NOT NULL,
+    total_employees INTEGER NOT NULL CHECK (total_employees >= 0),
+    roles           TEXT NOT NULL DEFAULT '[]',
+    stations        TEXT NOT NULL DEFAULT '[]',
+    sort_order      INTEGER NOT NULL
+  );
+  CREATE TABLE employees (
+    id                  TEXT PRIMARY KEY,
+    code                TEXT NOT NULL UNIQUE,
+    name                TEXT NOT NULL,
+    department          TEXT NOT NULL REFERENCES departments(id),
+    role                TEXT NOT NULL,
+    station             TEXT NOT NULL,
+    certs               TEXT NOT NULL DEFAULT '[]',
+    status              TEXT NOT NULL CHECK (status IN ('In Servizio','In Turno','Assente / Permesso','Malattia')),
+    monthly_hours       REAL NOT NULL DEFAULT 168 CHECK (monthly_hours >= 0),
+    sickness_hours      REAL NOT NULL DEFAULT 0 CHECK (sickness_hours >= 0),
+    other_absence_hours REAL NOT NULL DEFAULT 0 CHECK (other_absence_hours >= 0),
+    overtime_hours      REAL NOT NULL DEFAULT 0 CHECK (overtime_hours >= 0),
+    vacation_hours      REAL NOT NULL DEFAULT 0,
+    rol_hours           REAL NOT NULL DEFAULT 0,
+    law104_hours        REAL NOT NULL DEFAULT 0,
+    sort_order          INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE INDEX idx_employees_department ON employees(department);
+  CREATE TABLE leave_requests (
+    id          TEXT PRIMARY KEY,
+    employee_id TEXT NOT NULL REFERENCES employees(id),
+    department  TEXT NOT NULL REFERENCES departments(id),
+    type        TEXT NOT NULL,
+    start_date  TEXT NOT NULL,
+    end_date    TEXT NOT NULL CHECK (end_date >= start_date),
+    notes       TEXT NOT NULL DEFAULT '',
+    status      TEXT NOT NULL CHECK (status IN ('In attesa','Approvato','Rifiutato','Rifiutato (Auto 10%)')),
+    created_at  TEXT NOT NULL,
+    decided_at  TEXT,
+    reason      TEXT,
+    hours       REAL NOT NULL DEFAULT 0
+  );
+  CREATE INDEX idx_requests_department ON leave_requests(department, status);
+  CREATE INDEX idx_requests_employee ON leave_requests(employee_id);
+  CREATE TABLE justifications (
+    id          TEXT PRIMARY KEY,
+    employee_id TEXT NOT NULL REFERENCES employees(id),
+    department  TEXT NOT NULL REFERENCES departments(id),
+    date        TEXT NOT NULL,
+    anomaly     TEXT NOT NULL,
+    reason      TEXT NOT NULL,
+    actual_time TEXT NOT NULL,
+    notes       TEXT NOT NULL DEFAULT '',
+    status      TEXT NOT NULL CHECK (status IN ('In attesa','Approvato','Rifiutato')),
+    created_at  TEXT NOT NULL,
+    decided_at  TEXT
+  );
+  CREATE TABLE attendance (
+    employee_id   TEXT NOT NULL REFERENCES employees(id),
+    date          TEXT NOT NULL,
+    turnstile_in  TEXT,
+    turnstile_out TEXT,
+    totem_in      TEXT,
+    totem_station TEXT,
+    justified     INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (employee_id, date)
+  );
+  CREATE TABLE shifts (
+    employee_id TEXT NOT NULL REFERENCES employees(id),
+    day         TEXT NOT NULL CHECK (day IN ('Lun','Mar','Mer','Gio','Ven','Sab','Dom')),
+    code        TEXT NOT NULL CHECK (code IN ('M','P','N','G','R','F')),
+    PRIMARY KEY (employee_id, day)
+  );
+  CREATE TABLE overtime_decisions (
+    key        TEXT PRIMARY KEY,
+    status     TEXT NOT NULL CHECK (status IN ('In attesa','Approvato','Rifiutato')),
+    hours      REAL NOT NULL DEFAULT 0,
+    decided_at TEXT NOT NULL
+  );
+  CREATE TABLE scans (
+    id          TEXT PRIMARY KEY,
+    employee_id TEXT NOT NULL REFERENCES employees(id),
+    target      TEXT NOT NULL CHECK (target IN ('TORNELLO','TOTEM')),
+    station     TEXT NOT NULL,
+    at          TEXT NOT NULL,
+    token       TEXT NOT NULL
+  );
+  CREATE INDEX idx_scans_at ON scans(at DESC);
+  CREATE TABLE audit_log (
+    id     INTEGER PRIMARY KEY AUTOINCREMENT,
+    at     TEXT NOT NULL,
+    action TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT '{}'
+  );
+  `,
+];
+
+export function openDatabase(path: string): Db {
+  if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
+  const db = new DatabaseSync(path);
+  db.exec('PRAGMA foreign_keys = ON;');
+  if (path !== ':memory:') db.exec('PRAGMA journal_mode = WAL;');
+  migrate(db);
+  return db;
+}
+
+function migrate(db: Db): void {
+  const row = db.prepare('PRAGMA user_version').get() as { user_version: number };
+  for (let v = row.user_version; v < MIGRATIONS.length; v++) {
+    transaction(db, () => {
+      db.exec(MIGRATIONS[v] as string);
+      db.exec(`PRAGMA user_version = ${v + 1}`);
+    });
+  }
+}
+
+/** Esegue fn in una transazione: commit se ok, rollback su eccezione */
+export function transaction<T>(db: Db, fn: () => T): T {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const out = fn();
+    db.exec('COMMIT');
+    return out;
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Lettura
+// ---------------------------------------------------------------------------
+type Row = Record<string, unknown>;
+const str = (v: unknown) => (v == null ? undefined : String(v));
+const num = (v: unknown) => Number(v ?? 0);
+const json = <T>(v: unknown, fallback: T): T => {
+  try {
+    return v == null ? fallback : (JSON.parse(String(v)) as T);
+  } catch {
+    return fallback;
+  }
+};
+
+const toDepartment = (r: Row): Department => ({
+  id: r.id as DepartmentId,
+  lead: String(r.lead),
+  totalEmployees: num(r.total_employees),
+  roles: json(r.roles, []),
+  stations: json(r.stations, []),
+});
+
+const toEmployee = (r: Row): Employee => ({
+  id: String(r.id),
+  code: String(r.code),
+  name: String(r.name),
+  department: r.department as DepartmentId,
+  role: String(r.role),
+  station: String(r.station),
+  certs: json(r.certs, []),
+  status: r.status as Employee['status'],
+  monthlyHours: num(r.monthly_hours),
+  sicknessHours: num(r.sickness_hours),
+  otherAbsenceHours: num(r.other_absence_hours),
+  overtimeHours: num(r.overtime_hours),
+  balances: { vacationHours: num(r.vacation_hours), rolHours: num(r.rol_hours), law104Hours: num(r.law104_hours) },
+});
+
+const toRequest = (r: Row): LeaveRequest => ({
+  id: String(r.id),
+  employeeId: String(r.employee_id),
+  department: r.department as DepartmentId,
+  type: r.type as LeaveRequest['type'],
+  startDate: String(r.start_date),
+  endDate: String(r.end_date),
+  notes: String(r.notes ?? ''),
+  status: r.status as LeaveRequest['status'],
+  createdAt: String(r.created_at),
+  decidedAt: str(r.decided_at),
+  reason: str(r.reason),
+  hours: num(r.hours),
+});
+
+const toJustification = (r: Row): Justification => ({
+  id: String(r.id),
+  employeeId: String(r.employee_id),
+  department: r.department as DepartmentId,
+  date: String(r.date),
+  anomaly: r.anomaly as Justification['anomaly'],
+  reason: r.reason as Justification['reason'],
+  actualTime: String(r.actual_time),
+  notes: String(r.notes ?? ''),
+  status: r.status as Justification['status'],
+  createdAt: String(r.created_at),
+  decidedAt: str(r.decided_at),
+});
+
+const toAttendance = (r: Row): AttendanceRecord => ({
+  employeeId: String(r.employee_id),
+  date: String(r.date),
+  turnstileIn: str(r.turnstile_in),
+  turnstileOut: str(r.turnstile_out),
+  totemIn: str(r.totem_in),
+  totemStation: str(r.totem_station),
+  justified: r.justified ? true : undefined,
+});
+
+export const repo = {
+  departments: (db: Db) => (db.prepare('SELECT * FROM departments ORDER BY sort_order').all() as Row[]).map(toDepartment),
+  department: (db: Db, id: string) => {
+    const r = db.prepare('SELECT * FROM departments WHERE id = ?').get(id) as Row | undefined;
+    return r ? toDepartment(r) : undefined;
+  },
+  employees: (db: Db) => (db.prepare('SELECT * FROM employees ORDER BY sort_order, code').all() as Row[]).map(toEmployee),
+  employee: (db: Db, id: string) => {
+    const r = db.prepare('SELECT * FROM employees WHERE id = ?').get(id) as Row | undefined;
+    return r ? toEmployee(r) : undefined;
+  },
+  requests: (db: Db) => (db.prepare('SELECT * FROM leave_requests ORDER BY created_at DESC, rowid DESC').all() as Row[]).map(toRequest),
+  request: (db: Db, id: string) => {
+    const r = db.prepare('SELECT * FROM leave_requests WHERE id = ?').get(id) as Row | undefined;
+    return r ? toRequest(r) : undefined;
+  },
+  justifications: (db: Db) => (db.prepare('SELECT * FROM justifications ORDER BY created_at DESC, rowid DESC').all() as Row[]).map(toJustification),
+  justification: (db: Db, id: string) => {
+    const r = db.prepare('SELECT * FROM justifications WHERE id = ?').get(id) as Row | undefined;
+    return r ? toJustification(r) : undefined;
+  },
+  attendance: (db: Db): Record<string, AttendanceRecord> => {
+    const out: Record<string, AttendanceRecord> = {};
+    for (const r of db.prepare('SELECT * FROM attendance').all() as Row[]) {
+      const a = toAttendance(r);
+      out[`${a.employeeId}|${a.date}`] = a;
+    }
+    return out;
+  },
+  attendanceRecord: (db: Db, employeeId: string, date: string) => {
+    const r = db.prepare('SELECT * FROM attendance WHERE employee_id = ? AND date = ?').get(employeeId, date) as Row | undefined;
+    return r ? toAttendance(r) : undefined;
+  },
+  shifts: (db: Db): Record<string, WeekPlan> => {
+    const out: Record<string, WeekPlan> = {};
+    for (const r of db.prepare('SELECT * FROM shifts').all() as Row[]) {
+      const id = String(r.employee_id);
+      (out[id] ??= {})[r.day as WeekDay] = r.code as ShiftCode;
+    }
+    return out;
+  },
+  overtimeDecisions: (db: Db): Record<string, OvertimeDecision> => {
+    const out: Record<string, OvertimeDecision> = {};
+    for (const r of db.prepare('SELECT key, status FROM overtime_decisions').all() as Row[]) out[String(r.key)] = r.status as OvertimeDecision;
+    return out;
+  },
+  overtimeDecisionHours: (db: Db, key: string) => {
+    const r = db.prepare('SELECT status, hours FROM overtime_decisions WHERE key = ?').get(key) as Row | undefined;
+    return r ? { status: r.status as OvertimeDecision, hours: num(r.hours) } : undefined;
+  },
+  scans: (db: Db, limit = 50): ScanEvent[] =>
+    (db.prepare('SELECT * FROM scans ORDER BY at DESC, rowid DESC LIMIT ?').all(limit) as Row[]).map((r) => ({
+      id: String(r.id),
+      employeeId: String(r.employee_id),
+      target: r.target as ScanEvent['target'],
+      station: String(r.station),
+      at: String(r.at),
+      token: String(r.token),
+    })),
+
+  // -------------------------------------------------------------------------
+  // Scrittura
+  // -------------------------------------------------------------------------
+  insertDepartment: (db: Db, d: Department, order: number) =>
+    db
+      .prepare('INSERT INTO departments (id, lead, total_employees, roles, stations, sort_order) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(d.id, d.lead, d.totalEmployees, JSON.stringify(d.roles), JSON.stringify(d.stations), order),
+  setDepartmentTotal: (db: Db, id: string, total: number) =>
+    db.prepare('UPDATE departments SET total_employees = ? WHERE id = ?').run(total, id),
+
+  upsertEmployee: (db: Db, e: Employee, order?: number) =>
+    db
+      .prepare(
+        `INSERT INTO employees (id, code, name, department, role, station, certs, status, monthly_hours, sickness_hours,
+           other_absence_hours, overtime_hours, vacation_hours, rol_hours, law104_hours, sort_order)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM employees)))
+         ON CONFLICT(id) DO UPDATE SET code = excluded.code, name = excluded.name, department = excluded.department,
+           role = excluded.role, station = excluded.station, certs = excluded.certs, status = excluded.status,
+           monthly_hours = excluded.monthly_hours, sickness_hours = excluded.sickness_hours,
+           other_absence_hours = excluded.other_absence_hours, overtime_hours = excluded.overtime_hours,
+           vacation_hours = excluded.vacation_hours, rol_hours = excluded.rol_hours, law104_hours = excluded.law104_hours`,
+      )
+      .run(
+        e.id, e.code, e.name, e.department, e.role, e.station, JSON.stringify(e.certs), e.status, e.monthlyHours,
+        e.sicknessHours, e.otherAbsenceHours, e.overtimeHours, e.balances.vacationHours, e.balances.rolHours,
+        e.balances.law104Hours, order ?? null,
+      ),
+
+  insertRequest: (db: Db, r: LeaveRequest) =>
+    db
+      .prepare(
+        `INSERT INTO leave_requests (id, employee_id, department, type, start_date, end_date, notes, status, created_at, decided_at, reason, hours)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(r.id, r.employeeId, r.department, r.type, r.startDate, r.endDate, r.notes, r.status, r.createdAt, r.decidedAt ?? null, r.reason ?? null, r.hours),
+  decideRequest: (db: Db, id: string, status: LeaveRequest['status'], decidedAt: string, hours: number, reason?: string) =>
+    db.prepare('UPDATE leave_requests SET status = ?, decided_at = ?, hours = ?, reason = COALESCE(?, reason) WHERE id = ?').run(status, decidedAt, hours, reason ?? null, id),
+  moveEmployeeRequests: (db: Db, employeeId: string, department: string) =>
+    db.prepare('UPDATE leave_requests SET department = ? WHERE employee_id = ?').run(department, employeeId),
+
+  insertJustification: (db: Db, j: Justification) =>
+    db
+      .prepare(
+        `INSERT INTO justifications (id, employee_id, department, date, anomaly, reason, actual_time, notes, status, created_at, decided_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(j.id, j.employeeId, j.department, j.date, j.anomaly, j.reason, j.actualTime, j.notes, j.status, j.createdAt, j.decidedAt ?? null),
+  decideJustification: (db: Db, id: string, status: Justification['status'], decidedAt: string) =>
+    db.prepare('UPDATE justifications SET status = ?, decided_at = ? WHERE id = ?').run(status, decidedAt, id),
+  moveEmployeeJustifications: (db: Db, employeeId: string, department: string) =>
+    db.prepare('UPDATE justifications SET department = ? WHERE employee_id = ?').run(department, employeeId),
+
+  upsertAttendance: (db: Db, a: AttendanceRecord) =>
+    db
+      .prepare(
+        `INSERT INTO attendance (employee_id, date, turnstile_in, turnstile_out, totem_in, totem_station, justified)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(employee_id, date) DO UPDATE SET turnstile_in = excluded.turnstile_in, turnstile_out = excluded.turnstile_out,
+           totem_in = excluded.totem_in, totem_station = excluded.totem_station, justified = excluded.justified`,
+      )
+      .run(a.employeeId, a.date, a.turnstileIn ?? null, a.turnstileOut ?? null, a.totemIn ?? null, a.totemStation ?? null, a.justified ? 1 : 0),
+
+  setShift: (db: Db, employeeId: string, day: WeekDay, code: ShiftCode) =>
+    db
+      .prepare('INSERT INTO shifts (employee_id, day, code) VALUES (?, ?, ?) ON CONFLICT(employee_id, day) DO UPDATE SET code = excluded.code')
+      .run(employeeId, day, code),
+
+  setOvertimeDecision: (db: Db, key: string, status: OvertimeDecision, hours: number, at: string) =>
+    db
+      .prepare(
+        `INSERT INTO overtime_decisions (key, status, hours, decided_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET status = excluded.status, hours = excluded.hours, decided_at = excluded.decided_at`,
+      )
+      .run(key, status, hours, at),
+
+  insertScan: (db: Db, s: ScanEvent) =>
+    db.prepare('INSERT INTO scans (id, employee_id, target, station, at, token) VALUES (?, ?, ?, ?, ?, ?)').run(s.id, s.employeeId, s.target, s.station, s.at, s.token),
+
+  audit: (db: Db, action: string, detail: Record<string, unknown>, at: string) =>
+    db.prepare('INSERT INTO audit_log (at, action, detail) VALUES (?, ?, ?)').run(at, action, JSON.stringify(detail)),
+
+  isEmpty: (db: Db) => (db.prepare('SELECT COUNT(*) AS n FROM departments').get() as { n: number }).n === 0,
+
+  wipe: (db: Db) =>
+    db.exec(`DELETE FROM scans; DELETE FROM overtime_decisions; DELETE FROM shifts; DELETE FROM attendance;
+             DELETE FROM justifications; DELETE FROM leave_requests; DELETE FROM employees; DELETE FROM departments;`),
+};
+
+/** Snapshot completo dello stato (dataset di un singolo stabilimento: poche centinaia di righe) */
+export const loadState = (db: Db): AppData => ({
+  departments: repo.departments(db),
+  employees: repo.employees(db),
+  requests: repo.requests(db),
+  justifications: repo.justifications(db),
+  attendance: repo.attendance(db),
+  shifts: repo.shifts(db),
+  overtimeDecisions: repo.overtimeDecisions(db),
+  scans: repo.scans(db),
+});
+
+/** Popola il database con i dati demo (sostituendo quelli esistenti) */
+export function seedDatabase(db: Db, seed: SeedData): void {
+  transaction(db, () => {
+    repo.wipe(db);
+    seed.departments.forEach((d, i) => repo.insertDepartment(db, d, i));
+    seed.employees.forEach((e, i) => repo.upsertEmployee(db, e, i));
+    for (const [employeeId, plan] of Object.entries(seed.shifts))
+      for (const [day, code] of Object.entries(plan)) if (code) repo.setShift(db, employeeId, day as WeekDay, code);
+    for (const a of Object.values(seed.attendance)) repo.upsertAttendance(db, a);
+    // le richieste seed sono inserite dalla più vecchia alla più recente
+    [...seed.requests].reverse().forEach((r) => repo.insertRequest(db, r));
+    seed.justifications.forEach((j) => repo.insertJustification(db, j));
+  });
+}

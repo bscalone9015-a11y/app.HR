@@ -4,27 +4,40 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "tsc -b && vite build",
-    "preview": "vite preview",
+    "dev": "concurrently -k -n api,web -c blue,green \"npm:dev:server\" \"npm:dev:client\"",
+    "dev:client": "vite",
+    "dev:server": "tsx watch --disable-warning=ExperimentalWarning server/index.ts",
+    "build": "npm run typecheck && vite build && npm run build:server",
+    "build:server": "esbuild server/index.ts --bundle --platform=node --format=esm --target=node22 --packages=external --outfile=dist-server/index.js",
+    "start": "NODE_ENV=production node --disable-warning=ExperimentalWarning dist-server/index.js",
     "test": "vitest run",
-    "typecheck": "tsc -b --noEmit"
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.server.json"
   },
   "dependencies": {
+    "express": "4.21.2",
     "qrcode.react": "4.1.0",
     "react": "18.3.1",
     "react-dom": "18.3.1",
+    "zod": "3.23.8",
     "zustand": "4.5.5"
   },
   "devDependencies": {
+    "@types/express": "4.17.21",
+    "@types/node": "22.10.2",
     "@types/react": "18.3.12",
     "@types/react-dom": "18.3.1",
     "@vitejs/plugin-react": "4.3.3",
     "autoprefixer": "10.4.20",
+    "concurrently": "9.1.0",
+    "esbuild": "0.21.5",
     "postcss": "8.4.47",
     "tailwindcss": "3.4.14",
+    "tsx": "4.19.2",
     "typescript": "5.6.3",
     "vite": "5.4.10",
     "vitest": "2.1.4"
+  },
+  "engines": {
+    "node": ">=22.13"
   }
 }

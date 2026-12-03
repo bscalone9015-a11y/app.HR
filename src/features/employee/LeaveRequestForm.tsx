@@ -16,10 +16,14 @@ export function LeaveRequestForm({ employee }: { employee: Employee }) {
   const hours = startDate && endDate && endDate >= startDate ? leaveHours(startDate, endDate) : 0;
   const balanceKey = BALANCE_FOR_LEAVE[type];
 
-  const onSubmit = (e: FormEvent) => {
+  const [busy, setBusy] = useState(false);
+  const onSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    const res = submitLeave({ employeeId: employee.id, type, startDate, endDate, notes });
-    if (res) setNotes('');
+    if (busy) return;
+    setBusy(true);
+    const ok = await submitLeave({ employeeId: employee.id, type, startDate, endDate, notes });
+    setBusy(false);
+    if (ok) setNotes('');
   };
 
   return (
@@ -55,7 +59,7 @@ export function LeaveRequestForm({ employee }: { employee: Employee }) {
             {hours}h lavorative richieste
             {balanceKey && <> · saldo disponibile <strong>{employee.balances[balanceKey]}h</strong></>}
           </p>
-          <Button type="submit" data-testid="submit-leave">Invia richiesta</Button>
+          <Button type="submit" data-testid="submit-leave" disabled={busy}>{busy ? 'Invio…' : 'Invia richiesta'}</Button>
         </div>
       </form>
     </Card>

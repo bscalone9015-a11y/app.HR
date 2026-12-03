@@ -43,8 +43,13 @@ export function WorkerModal({ open, onClose, department, editing }: {
   const set = <K extends keyof EmployeeInput>(k: K, v: EmployeeInput[K]) => setForm((f) => ({ ...f, [k]: v }));
   const toggleCert = (c: string) => set('certs', form.certs.includes(c) ? form.certs.filter((x) => x !== c) : [...form.certs, c]);
 
-  const save = () => {
-    if (upsert(form)) onClose();
+  const [busy, setBusy] = useState(false);
+  const save = async () => {
+    if (busy) return;
+    setBusy(true);
+    const ok = await upsert(form);
+    setBusy(false);
+    if (ok) onClose();
   };
 
   return (
@@ -55,7 +60,7 @@ export function WorkerModal({ open, onClose, department, editing }: {
       footer={
         <>
           <Button variant="secondary" onClick={onClose}>Annulla</Button>
-          <Button onClick={save} data-testid="save-worker">Salva</Button>
+          <Button onClick={save} disabled={busy} data-testid="save-worker">{busy ? 'Salvataggio…' : 'Salva'}</Button>
         </>
       }
     >

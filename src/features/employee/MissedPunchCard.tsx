@@ -23,9 +23,13 @@ export function MissedPunchCard({ employee }: { employee: Employee }) {
     setTime(a.kind === 'Mancata Uscita' ? '14:00' : '06:00');
     setNotes('');
   };
-  const send = () => {
-    if (!target) return;
-    if (submit({ employeeId: employee.id, date: target.date, anomaly: target.kind, reason, actualTime: time, notes })) setTarget(null);
+  const [busy, setBusy] = useState(false);
+  const send = async () => {
+    if (!target || busy) return;
+    setBusy(true);
+    const ok = await submit({ employeeId: employee.id, date: target.date, anomaly: target.kind, reason, actualTime: time, notes });
+    setBusy(false);
+    if (ok) setTarget(null);
   };
 
   const open_ = anomalies.filter((a) => !a.justification);
@@ -71,7 +75,7 @@ export function MissedPunchCard({ employee }: { employee: Employee }) {
         footer={
           <>
             <Button variant="secondary" onClick={() => setTarget(null)}>Annulla</Button>
-            <Button onClick={send} data-testid="send-justification">Invia al caporeparto</Button>
+            <Button onClick={send} disabled={busy} data-testid="send-justification">{busy ? 'Invio…' : 'Invia al caporeparto'}</Button>
           </>
         }
       >
