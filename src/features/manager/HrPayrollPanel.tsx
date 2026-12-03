@@ -29,10 +29,10 @@ export function HrPayrollPanel({ deptId }: { deptId: DepartmentId }) {
   const exportFile = async (format: 'csv' | 'json') => {
     const filename = format === 'csv' ? 'buste_paga_kpi_hr.csv' : 'estrazione_dati_hr_paghe.json';
     try {
-      downloadBlob(filename, await api.exportPayroll(format, filter));
+      await downloadBlob(filename, await api.exportPayroll(format, filter));
       toast.success(`Export ${format.toUpperCase()} completato`, filename);
     } catch (err) {
-      const n = err instanceof ApiError ? err.notice : { title: 'Export non riuscito', message: undefined };
+      const n = err instanceof ApiError ? err.notice : { title: 'Export non riuscito', message: err instanceof Error ? err.message : undefined };
       toast.error(n.title, n.message);
     }
   };

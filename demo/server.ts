@@ -1,0 +1,299 @@
+// ---------------------------------------------------------------------------
+// "Server" della demo nel browser: stesse rotte, validazione, permessi e servizi
+// di server/app.ts, ma chiamati da un fetch intercettato invece che via HTTP.
+// Il database è salvato nel browser e condiviso tra le schede aperte.
+// ---------------------------------------------------------------------------
+import type { z } from 'zod';
+import type { AuthConfig, MeResponse, MutationResponse, Snapshot } from '../src/domain/api';
+import { buildPayrollCsv, buildPayrollJson } from '../src/domain/export';
+import { can, type Capability, type SessionUser } from '../src/domain/permissions';
+import { computeHrKpis } from '../src/domain/rules';
+import { buildSeed } from '../src/domain/seed';
+import { toISODate } from '../src/lib/dates';
+import {
+  burnPasswordCheck,
+  createSession,
+  DEMO_PASSWORD,
+  demoAccountList,
+  destroySession,
+  LoginLimiter,
+  scopeSnapshot,
+  seedDemoUsers,
+  sessionUser,
+  toSessionUser,
+  verifyPassword,
+} from '../server/auth';
+import { loadState, openDatabase, repo, seedDatabase, transaction } from '../server/db';
+import {
+  changePasswordSchema,
+  createUserSchema,
+  decisionSchema,
+  employeeSchema,
+  firstIssue,
+  hrFilterSchema,
+  justificationSchema,
+  leaveDecisionSchema,
+  leaveSchema,
+  loginSchema,
+  scanSchema,
+  shiftSchema,
+  updateUserSchema,
+} from '../server/schemas';
+import { AppError, createServices, type ServiceResult } from '../server/services';
+import { DatabaseSync, loadSqlite } from './sqlite';
+
+const DB_KEY = 'workshift-demo-db';
+const VERSION_KEY = 'workshift-demo-version';
+const TOKEN_KEY = 'workshift-demo-session';
+/** Numero di salvataggi: ogni scheda si riallinea se un'altra ha salvato dopo di lei */
+const REV_KEY = 'workshift-demo-rev';
+
+const store = {
+  get: (s: Storage | undefined, k: string) => {
+    try {
+      return s?.getItem(k) ?? null;
+    } catch {
+      return null;
+    }
+  },
+  set: (s: Storage | undefined, k: string, v: string | null) => {
+    try {
+      if (v === null) s?.removeItem(k);
+      else s?.setItem(k, v);
+    } catch {
+      /* archiviazione non disponibile: la demo resta in memoria */
+    }
+  },
+};
+const local = (() => {
+  try {
+    return window.localStorage;
+  } catch {
+    return undefined;
+  }
+})();
+// la sessione è per scheda: in due schede si possono usare due ruoli diversi
+const session = (() => {
+  try {
+    return window.sessionStorage;
+  } catch {
+    return undefined;
+  }
+})();
+
+const toB64 = (b: Uint8Array) => {
+  let s = '';
+  for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000));
+  return btoa(s);
+};
+const fromB64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+
+interface Out {
+  status: number;
+  body: unknown;
+  type?: string;
+}
+
+export async function startDemoServer() {
+  await loadSqlite();
+  const saved = store.get(local, DB_KEY);
+  DatabaseSync.initialBytes = saved ? fromB64(saved) : undefined;
+  const db = openDatabase(':memory:');
+  const raw = db as unknown as DatabaseSync;
+  const clock = () => new Date();
+  const now = clock();
+  if (repo.isEmpty(db)) seedDatabase(db, buildSeed(toISODate(now)));
+  if (repo.userCount(db) === 0) seedDemoUsers(db, now);
+
+  const services = createServices(db, clock);
+  const limiter = new LoginLimiter();
+  let version = Number(store.get(local, VERSION_KEY)) || 1;
+  const listeners = new Set<(v: number) => void>();
+  const channel = typeof BroadcastChannel === 'undefined' ? undefined : new BroadcastChannel('workshift-demo');
+
+  let rev = Number(store.get(local, REV_KEY)) || 0;
+  /** Carica il database salvato da un'altra scheda, se più recente */
+  const sync = () => {
+    const stored = Number(store.get(local, REV_KEY)) || 0;
+    const bytes = stored > rev ? store.get(local, DB_KEY) : null;
+    if (!bytes) return false;
+    raw.replace(fromB64(bytes));
+    rev = stored;
+    version = Math.max(version, Number(store.get(local, VERSION_KEY)) || 0);
+    return true;
+  };
+  const persist = () => {
+    rev = Math.max(rev, Number(store.get(local, REV_KEY)) || 0) + 1;
+    store.set(local, DB_KEY, toB64(raw.export()));
+    store.set(local, VERSION_KEY, String(version));
+    store.set(local, REV_KEY, String(rev));
+  };
+  const changed = () => {
+    version++;
+    persist();
+    channel?.postMessage({ version });
+    for (const l of listeners) l(version);
+  };
+  // modifica fatta in un'altra scheda: si ricarica il database salvato
+  channel?.addEventListener('message', () => {
+    if (sync()) for (const l of listeners) l(version);
+  });
+  persist();
+
+  const today = () => toISODate(clock());
+  const snapshotFor = (user: SessionUser): Snapshot => scopeSnapshot(loadState(db), version, user, today());
+  const json = (body: unknown, status = 200): Out => ({ status, body });
+  const parse = <S extends z.ZodTypeAny>(schema: S, body: unknown): z.infer<S> => {
+    const p = schema.safeParse(body ?? {});
+    if (!p.success) throw new AppError(400, 'Dati non validi', firstIssue(p.error));
+    return p.data;
+  };
+  const need = (actor: SessionUser, cap: Capability) => {
+    if (!can(actor, cap)) throw new AppError(403, 'Operazione non consentita', 'Il tuo profilo non è abilitato a questa funzione.');
+  };
+  const mutation = (actor: SessionUser, out: ServiceResult, status = 200): Out => {
+    changed();
+    const body: MutationResponse = { ok: true, notice: out.notice, result: out.result, state: snapshotFor(actor) };
+    return json(body, status);
+  };
+  const hrKpis = (query: Record<string, string>) => {
+    const p = hrFilterSchema.safeParse(query);
+    if (!p.success) throw new AppError(400, 'Filtro non valido', firstIssue(p.error));
+    return { filter: p.data.department, kpis: computeHrKpis(loadState(db).employees, p.data.department) };
+  };
+
+  function route(method: string, path: string, query: Record<string, string>, body: unknown): Out {
+    const token = store.get(session, TOKEN_KEY) ?? undefined;
+    // ------------------------------------------------ pubbliche
+    if (method === 'GET' && path === '/api/health') return json({ ok: true, version, time: clock().toISOString() });
+    if (method === 'GET' && path === '/api/auth/config') {
+      const cfg: AuthConfig = { demo: true, demoPassword: DEMO_PASSWORD, demoAccounts: demoAccountList(db) };
+      return json(cfg);
+    }
+    if (method === 'POST' && path === '/api/auth/login') {
+      const { username, password } = parse(loginSchema, body);
+      const t = clock();
+      const key = `browser|${username}`;
+      const wait = limiter.retryAfter(key, t.getTime());
+      if (wait > 0) throw new AppError(429, 'Troppi tentativi', `Account temporaneamente bloccato: riprova tra ${Math.ceil(wait / 60)} minuti.`);
+      const user = repo.userByUsername(db, username);
+      const ok = user ? verifyPassword(password, user.passwordHash) : burnPasswordCheck(password);
+      if (!user || !ok || !user.active) {
+        limiter.fail(key, t.getTime());
+        throw new AppError(401, 'Credenziali non valide', 'Nome utente o password errati.');
+      }
+      limiter.reset(key);
+      const s = transaction(db, () => {
+        repo.audit(db, 'auth.login', { username }, t.toISOString(), user.id);
+        return createSession(db, user.id, t);
+      });
+      store.set(session, TOKEN_KEY, s.token);
+      persist();
+      const me: MeResponse = { user: toSessionUser(user) };
+      return json(me);
+    }
+    if (method === 'POST' && path === '/api/auth/logout') {
+      if (token) destroySession(db, token);
+      store.set(session, TOKEN_KEY, null);
+      persist();
+      return json({ ok: true });
+    }
+
+    // ------------------------------------------------ sessione richiesta
+    const record = sessionUser(db, token, clock());
+    if (!record) {
+      store.set(session, TOKEN_KEY, null);
+      throw new AppError(401, 'Sessione scaduta', 'Accedi di nuovo per continuare.');
+    }
+    const a = toSessionUser(record);
+    const m = (re: RegExp) => path.match(re)?.[1];
+    const id = (re: RegExp) => decodeURIComponent(m(re) ?? '');
+
+    if (method === 'GET') {
+      if (path === '/api/auth/me') return json({ user: a } satisfies MeResponse);
+      if (path === '/api/state') return json(snapshotFor(a));
+      if (path === '/api/users') return json(services.listUsers(a));
+      if (path === '/api/hr/kpis') {
+        need(a, 'payroll.view');
+        const { filter, kpis } = hrKpis(query);
+        return json({ scope: filter, ...kpis });
+      }
+      if (path === '/api/hr/export.csv') {
+        need(a, 'payroll.view');
+        return { status: 200, body: buildPayrollCsv(hrKpis(query).kpis), type: 'text/csv; charset=utf-8' };
+      }
+      if (path === '/api/hr/export.json') {
+        need(a, 'payroll.view');
+        const { filter, kpis } = hrKpis(query);
+        return { status: 200, body: buildPayrollJson(kpis, filter, clock().toISOString()), type: 'application/json; charset=utf-8' };
+      }
+    }
+    if (method === 'POST') {
+      if (path === '/api/auth/password') return mutation(a, services.changeOwnPassword(a, parse(changePasswordSchema, body)));
+      if (path === '/api/leave-requests') return mutation(a, services.submitLeave(a, parse(leaveSchema, body)), 201);
+      if (m(/^\/api\/leave-requests\/([^/]+)\/decision$/))
+        return mutation(a, services.decideLeave(a, id(/^\/api\/leave-requests\/([^/]+)\/decision$/), parse(leaveDecisionSchema, body)));
+      if (path === '/api/justifications') return mutation(a, services.submitJustification(a, parse(justificationSchema, body)), 201);
+      if (m(/^\/api\/justifications\/([^/]+)\/decision$/))
+        return mutation(a, services.decideJustification(a, id(/^\/api\/justifications\/([^/]+)\/decision$/), parse(decisionSchema, body).decision));
+      if (path === '/api/scans') return mutation(a, services.registerScan(a, parse(scanSchema, body)), 201);
+      if (path === '/api/employees') return mutation(a, services.upsertEmployee(a, { ...parse(employeeSchema, body), id: undefined }), 201);
+      if (m(/^\/api\/overtime\/([^/]+)\/decision$/))
+        return mutation(a, services.decideOvertime(a, id(/^\/api\/overtime\/([^/]+)\/decision$/), parse(decisionSchema, body).decision));
+      if (path === '/api/users') return mutation(a, services.createUser(a, parse(createUserSchema, body)), 201);
+      if (path === '/api/admin/reset') {
+        need(a, 'demo.reset');
+        const t = clock();
+        const again = transaction(db, () => {
+          seedDatabase(db, buildSeed(toISODate(t)), { inTransaction: true });
+          seedDemoUsers(db, t);
+          const u = repo.userByUsername(db, a.username);
+          if (u) store.set(session, TOKEN_KEY, createSession(db, u.id, t).token);
+          return u;
+        });
+        changed();
+        if (!again) {
+          store.set(session, TOKEN_KEY, null);
+          throw new AppError(401, 'Dati demo ripristinati', 'Il tuo account non esiste più: accedi con un account demo.');
+        }
+        const res: MutationResponse = { ok: true, notice: { kind: 'info', title: 'Dati demo ripristinati' }, state: snapshotFor(toSessionUser(again)) };
+        return json(res);
+      }
+    }
+    if (method === 'PUT') {
+      if (m(/^\/api\/employees\/([^/]+)$/)) return mutation(a, services.upsertEmployee(a, { ...parse(employeeSchema, body), id: id(/^\/api\/employees\/([^/]+)$/) }));
+      if (path === '/api/shifts') return mutation(a, services.setShift(a, parse(shiftSchema, body)));
+    }
+    if (method === 'PATCH' && m(/^\/api\/users\/([^/]+)$/))
+      return mutation(a, services.updateUser(a, id(/^\/api\/users\/([^/]+)$/), parse(updateUserSchema, body)));
+    throw new AppError(404, 'Endpoint non trovato');
+  }
+
+  /** Esegue una richiesta /api e restituisce una Response come farebbe il server */
+  function handle(url: URL, init: RequestInit = {}): Response {
+    const method = (init.method ?? 'GET').toUpperCase();
+    sync();
+    let out: Out;
+    try {
+      const body = typeof init.body === 'string' ? (JSON.parse(init.body) as unknown) : undefined;
+      out = route(method, url.pathname, Object.fromEntries(url.searchParams), body);
+    } catch (err) {
+      if (err instanceof AppError) out = { status: err.status, body: { ok: false, notice: { kind: 'error', title: err.title, message: err.detail } } };
+      else {
+        console.error(err);
+        out = { status: 500, body: { ok: false, notice: { kind: 'error', title: 'Errore interno', message: String(err) } } };
+      }
+    }
+    const text = typeof out.body === 'string' ? out.body : JSON.stringify(out.body);
+    return new Response(text, { status: out.status, headers: { 'Content-Type': out.type ?? 'application/json' } });
+  }
+
+  return {
+    handle,
+    subscribe(fn: (v: number) => void) {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
+    version: () => version,
+  };
+}

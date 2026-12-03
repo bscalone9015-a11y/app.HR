@@ -23,6 +23,13 @@ Al primo avvio, se il database è vuoto, vengono caricati i dati demo con i rela
 `data/workshift.db` (escluso da git). Per ripartire da zero: menu utente HR › **Reset dati demo** (solo in
 modalità demo) oppure cancellare il file.
 
+### Demo senza server (`npm run build:demo`)
+
+Crea `dist-demo/workshift-demo.html`: un unico file con l'app, le stesse rotte, permessi e servizi del server
+e SQLite compilato in JavaScript (sql.js), il tutto eseguito nel browser (`demo/`). I dati restano nel browser
+e sono condivisi tra le schede aperte. Il login vale per la singola scheda, così si possono provare due ruoli
+in due schede. Serve per mostrare l'app senza installare nulla, non per l'uso reale.
+
 ## Accessi e ruoli
 
 Ogni utente accede con nome utente e password. Il server decide cosa può vedere e fare:

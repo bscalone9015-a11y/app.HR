@@ -1,5 +1,5 @@
 /** Avvia il download di un Blob nel browser */
-export const downloadBlob = (filename: string, blob: Blob): void => {
+export const downloadBlob = async (filename: string, blob: Blob): Promise<void> => {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
