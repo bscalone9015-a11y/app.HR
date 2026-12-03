@@ -527,8 +527,8 @@ export const repo = {
         u.phone ?? null, u.email ?? null, u.onboardedAt ?? null,
       ),
   /** Contatti dell'account; con onboardedAt segna il questionario come compilato */
-  setUserContacts: (db: Db, id: string, phone: string, email: string, onboardedAt?: string) =>
-    db.prepare('UPDATE users SET phone = ?, email = ?, onboarded_at = COALESCE(?, onboarded_at) WHERE id = ?').run(phone, email, onboardedAt ?? null, id),
+  setUserContacts: (db: Db, id: string, phone: string | undefined, email: string | undefined, onboardedAt?: string) =>
+    db.prepare('UPDATE users SET phone = ?, email = ?, onboarded_at = COALESCE(?, onboarded_at) WHERE id = ?').run(phone ?? null, email ?? null, onboardedAt ?? null, id),
   setUserPassword: (db: Db, id: string, hash: string) => db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hash, id),
   setUserActive: (db: Db, id: string, active: boolean) => db.prepare('UPDATE users SET active = ? WHERE id = ?').run(active ? 1 : 0, id),
   /** Allinea il reparto di un caporeparto o il nome visualizzato */

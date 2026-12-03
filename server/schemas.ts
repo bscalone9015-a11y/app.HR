@@ -21,6 +21,7 @@ const hours = z.number().finite().min(0).max(10_000);
 const id = z.string().trim().min(1).max(64);
 const phone = z.string().max(40).transform(normalizePhone).pipe(z.string().regex(PHONE_RE, PHONE_ERROR));
 const email = z.string().trim().toLowerCase().max(254).pipe(z.string().regex(EMAIL_RE, EMAIL_ERROR));
+const personName = (label: string) => z.string().trim().min(1, `${label} obbligatorio`).max(60);
 const employeeCode = z
   .string()
   .trim()
@@ -68,6 +69,9 @@ export const employeeSchema = z.object({
   otherAbsenceHours: hours,
   overtimeHours: hours,
   balances: z.object({ vacationHours: hours, rolHours: hours, law104Hours: hours }),
+  /** Contatti modificabili dalla scheda del lavoratore (assenti = invariati) */
+  phone: phone.optional(),
+  email: email.optional(),
 });
 
 export const shiftSchema = z.object({
@@ -95,19 +99,29 @@ export const loginSchema = z.object({
 
 export const changePasswordSchema = z.object({ currentPassword: z.string().max(128), newPassword: password });
 
+/**
+ * Nuovo accesso: nome, cognome e contatti sempre; per il dipendente il reparto scelto
+ * aggiorna il listone (nuovo lavoratore oppure lavoratore esistente senza accesso).
+ */
 export const createUserSchema = z
   .object({
-    username,
-    displayName: z.string().trim().max(120).default(''),
-    password,
+    role: z.enum(ROLES),
+    firstName: personName('Nome'),
+    lastName: personName('Cognome'),
     phone,
     email,
-    role: z.enum(ROLES),
-    employeeId: id.optional(),
     department: z.enum(DEPARTMENT_IDS).optional(),
+    /** Dipendente già nel listone (facoltativo) */
+    employeeId: id.optional(),
+    jobRole: z.string().trim().max(120).optional(),
+    station: z.string().trim().max(64).optional(),
+    /** Facoltativo per il dipendente: di default è la matricola */
+    username: username.optional(),
+    password,
   })
-  .refine((u) => u.role !== 'DIPENDENTE' || !!u.employeeId, { message: 'Seleziona il lavoratore collegato', path: ['employeeId'] })
-  .refine((u) => u.role !== 'CAPOREPARTO' || !!u.department, { message: 'Seleziona il reparto gestito', path: ['department'] });
+  .refine((u) => u.role === 'HR' || !!u.department, { message: 'Seleziona il reparto', path: ['department'] })
+  .refine((u) => u.role !== 'DIPENDENTE' || (!!u.jobRole && !!u.station), { message: 'Seleziona mansione e postazione', path: ['jobRole'] })
+  .refine((u) => u.role === 'DIPENDENTE' || !!u.username, { message: 'Nome utente obbligatorio', path: ['username'] });
 
 export const updateUserSchema = z
   .object({ active: z.boolean().optional(), password: password.optional() })
@@ -117,11 +131,12 @@ export const updateUserSchema = z
 const text = (label: string) => z.string().trim().min(1, `${label} obbligatoria`).max(120);
 
 export const onboardingSchema = z.object({
+  firstName: personName('Nome'),
+  lastName: personName('Cognome'),
   phone,
   email,
   profile: z
     .object({
-      name: z.string().trim().min(2, 'Nome e cognome obbligatori').max(120),
       department: z.enum(DEPARTMENT_IDS),
       role: text('Mansione'),
       station: text('Postazione'),

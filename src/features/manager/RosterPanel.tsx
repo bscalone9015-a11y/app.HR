@@ -27,17 +27,20 @@ export function RosterPanel({ department, user }: { department: Department; user
       subtitle={`${roster.length} operatori · ${roster.filter((e) => e.onboardedAt).length} hanno compilato il questionario · max ${maxAbsentFor(roster.length)} assenti al giorno · oggi ${absent.size} assenti`}
       actions={<Button onClick={openNew} data-testid="add-worker">+ Nuovo lavoratore</Button>}
     >
+      <p className="mb-2 text-xs text-slate-500">Tocca il nome di un lavoratore per aprire la sua scheda con dati personali e contatti.</p>
       <input className={`${inputCls} mb-3 sm:max-w-xs`} placeholder="Cerca nome, matricola, postazione…" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Cerca lavoratore" />
       {filtered.length === 0 ? (
         <EmptyState>Nessun lavoratore trovato.</EmptyState>
       ) : (
         <TableWrap>
-          <thead><tr><th className={th}>Matricola</th><th className={th}>Nome</th><th className={th}>Contatti</th><th className={th}>Mansione</th><th className={th}>Postazione</th><th className={th}>Abilitazioni</th><th className={th}>Stato</th><th className={th} /></tr></thead>
+          <thead><tr><th className={th}>Matricola</th><th className={th}>Nome</th><th className={th}>Contatti</th><th className={th}>Mansione</th><th className={th}>Postazione</th><th className={th}>Abilitazioni</th><th className={th}>Stato</th></tr></thead>
           <tbody className="divide-y divide-slate-100 dark:divide-slate-800" data-testid="roster">
             {filtered.map((e) => (
               <tr key={e.id}>
                 <td className={`${td} font-mono text-xs`}>{e.code}</td>
-                <td className={`${td} font-medium`}>{e.name}{absent.has(e.id) && e.status !== 'Malattia' && e.status !== 'Assente / Permesso' && <Badge tone="amber" className="ml-2">assenza prog.</Badge>}</td>
+                <td className={`${td} font-medium`}>
+                  <button type="button" data-testid={`worker-${e.id}`} onClick={() => openEdit(e)} className="font-medium text-brand-700 underline decoration-brand-300 underline-offset-2 hover:decoration-brand-700 dark:text-sky-300">{e.name}</button>
+                  {absent.has(e.id) && e.status !== 'Malattia' && e.status !== 'Assente / Permesso' && <Badge tone="amber" className="ml-2">assenza prog.</Badge>}</td>
                 <td className={`${td} text-xs`}>
                   {e.phone && <a className="block text-brand-700 hover:underline dark:text-sky-300" href={`tel:${e.phone}`}>{e.phone}</a>}
                   {e.email && <a className="block text-brand-700 hover:underline dark:text-sky-300" href={`mailto:${e.email}`}>{e.email}</a>}
@@ -47,7 +50,6 @@ export function RosterPanel({ department, user }: { department: Department; user
                 <td className={`${td} font-mono text-xs`}>{e.station}</td>
                 <td className={td}><div className="flex max-w-[260px] flex-wrap gap-1">{e.certs.map((c) => <Badge key={c} tone="blue">{c}</Badge>)}</div></td>
                 <td className={td}><StatusBadge status={e.status} /></td>
-                <td className={`${td} text-right`}><Button size="sm" variant="secondary" onClick={() => openEdit(e)}>Modifica</Button></td>
               </tr>
             ))}
           </tbody>

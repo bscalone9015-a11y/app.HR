@@ -106,6 +106,9 @@ export interface EmployeeInput {
   otherAbsenceHours: number;
   overtimeHours: number;
   balances: Employee['balances'];
+  /** Assente = invariato */
+  phone?: string;
+  email?: string;
 }
 
 export interface ShiftInput {
@@ -147,14 +150,20 @@ export interface UserAccount extends SessionUser {
 }
 
 export interface CreateUserInput {
-  username: string;
-  displayName: string;
-  password: string;
+  role: Role;
+  firstName: string;
+  lastName: string;
   phone: string;
   email: string;
-  role: Role;
-  employeeId?: string;
+  /** Dipendente: reparto assegnato (aggiorna il listone) · Caporeparto: reparto gestito */
   department?: DepartmentId;
+  /** Dipendente già presente nel listone, senza accesso */
+  employeeId?: string;
+  jobRole?: string;
+  station?: string;
+  /** Di default, per il dipendente, la matricola */
+  username?: string;
+  password: string;
 }
 
 export interface UpdateUserInput {
@@ -165,7 +174,6 @@ export interface UpdateUserInput {
 // ------------------------------------------------------------------ questionario iniziale
 /** Dati del listone confermati o corretti dal lavoratore */
 export interface OnboardingProfile {
-  name: string;
   department: DepartmentId;
   role: string;
   station: string;
@@ -181,6 +189,8 @@ export interface NewOperatorInput {
 }
 
 export interface OnboardingInput {
+  firstName: string;
+  lastName: string;
   phone: string;
   email: string;
   /** Solo dipendente */

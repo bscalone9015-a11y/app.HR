@@ -282,7 +282,8 @@ describe('ruolo HR', () => {
     const hr = await as('hr.admin');
     const created = await hr.call<MutationResponse<UserAccount>>('POST', '/users', {
       username: 'Capo.Turno2',
-      displayName: 'Secondo capo Presse',
+      firstName: 'secondo',
+      lastName: 'capo',
       password: 'PasswordSicura1',
       phone: '0039 333 123.4567',
       email: 'Capo.Turno2@Azienda.it',
@@ -291,7 +292,7 @@ describe('ruolo HR', () => {
     });
     expect(created.status).toBe(201);
     const user = created.body.result as UserAccount;
-    expect(user).toMatchObject({ username: 'capo.turno2', role: 'CAPOREPARTO', active: true, phone: '+393331234567', email: 'capo.turno2@azienda.it', onboarded: false });
+    expect(user).toMatchObject({ username: 'capo.turno2', displayName: 'Secondo Capo', role: 'CAPOREPARTO', active: true, phone: '+393331234567', email: 'capo.turno2@azienda.it', onboarded: false });
     expect(JSON.stringify(created.body)).not.toMatch(/scrypt/);
     const capo2 = await as('capo.turno2', 'PasswordSicura1');
     expect((await capo2.state()).departments.map((d) => d.id)).toEqual(['PRESSE HF+TAGLIO']);
@@ -302,18 +303,67 @@ describe('ruolo HR', () => {
     expect((await hr.call('PATCH', '/users/u-hr-admin', { active: false })).status).toBe(409);
 
     // validazioni: telefono ed e-mail obbligatori alla creazione
-    const contacts = { phone: '+39 333 1234567', email: 'nuovo@azienda.it' };
-    expect((await hr.call('POST', '/users', { username: 'senza.contatti', password: 'PasswordSicura1', role: 'HR' })).status).toBe(400);
-    expect((await hr.call('POST', '/users', { username: 'senza.mail', password: 'PasswordSicura1', role: 'HR', phone: contacts.phone })).status).toBe(400);
+    const contacts = { phone: '+39 333 1234567', email: 'nuovo@azienda.it', firstName: 'Nuovo', lastName: 'Utente' };
+    expect((await hr.call('POST', '/users', { username: 'senza.contatti', password: 'PasswordSicura1', role: 'HR', firstName: 'A', lastName: 'B' })).status).toBe(400);
+    expect((await hr.call('POST', '/users', { username: 'senza.mail', password: 'PasswordSicura1', role: 'HR', firstName: 'A', lastName: 'B', phone: contacts.phone })).status).toBe(400);
+    expect((await hr.call('POST', '/users', { username: 'senza.nome', password: 'PasswordSicura1', role: 'HR', phone: contacts.phone, email: contacts.email })).status).toBe(400);
     const badPhone = await hr.call('POST', '/users', { username: 'tel.errato', password: 'PasswordSicura1', role: 'HR', ...contacts, phone: '12ab' });
     expect(badPhone.status).toBe(400);
     expect(badPhone.body.notice?.message).toMatch(/telefono/);
     expect((await hr.call('POST', '/users', { username: 'mail.errata', password: 'PasswordSicura1', role: 'HR', ...contacts, email: 'nome@' })).status).toBe(400);
     expect((await hr.call('POST', '/users', { username: 'x1', password: 'PasswordSicura1', role: 'HR', ...contacts })).status).toBe(400);
-    expect((await hr.call('POST', '/users', { username: 'dip.senza', password: 'PasswordSicura1', role: 'DIPENDENTE', ...contacts })).status).toBe(400);
-    expect((await hr.call('POST', '/users', { username: 'doppio', password: 'PasswordSicura1', role: 'DIPENDENTE', employeeId: 'emp-89421', ...contacts })).status).toBe(409);
+    expect((await hr.call('POST', '/users', { username: 'dip.senza', password: 'PasswordSicura1', role: 'DIPENDENTE', ...contacts })).status).toBe(400); // senza reparto
+    expect((await hr.call('POST', '/users', { username: 'capo.senza', password: 'PasswordSicura1', role: 'CAPOREPARTO', ...contacts })).status).toBe(400);
+    const presse = { department: 'PRESSE HF+TAGLIO', jobRole: 'Addetto Taglio', station: 'TAGLIO-01' };
+    expect((await hr.call('POST', '/users', { password: 'PasswordSicura1', role: 'DIPENDENTE', employeeId: 'emp-89421', ...contacts, ...presse })).status).toBe(409);
+    expect((await hr.call('POST', '/users', { password: 'PasswordSicura1', role: 'DIPENDENTE', ...contacts, ...presse, jobRole: 'Pilota' })).status).toBe(400);
     const list = (await hr.call<UserAccount[]>('GET', '/users')).body;
     expect(list.length).toBeGreaterThan(25);
+  });
+
+  it("creare l'accesso di un dipendente aggiorna il listone del reparto scelto", async () => {
+    const hr = await as('hr.admin');
+    const before = (await hr.state()).employees;
+    const created = await hr.call<MutationResponse<UserAccount>>('POST', '/users', {
+      role: 'DIPENDENTE',
+      firstName: 'giulia',
+      lastName: 'verdi',
+      phone: '+39 347 111 2233',
+      email: 'giulia.verdi@example.com',
+      department: 'MANUTENZIONE',
+      jobRole: 'Manutentore Meccanico',
+      station: 'OFFICINA-MANUT',
+      password: 'PasswordSicura1',
+    });
+    const dept = (await hr.call<{ id: string; roles: string[]; stations: string[] }[]>('GET', '/departments')).body.find((d) => d.id === 'MANUTENZIONE');
+    expect(dept?.roles).toContain('Manutentore Meccanico');
+    expect(created.status).toBe(201);
+    const account = created.body.result as UserAccount;
+    const worker = created.body.state.employees.find((e) => e.id === account.employeeId);
+    expect(worker).toMatchObject({ name: 'Giulia Verdi', department: 'MANUTENZIONE', role: 'Manutentore Meccanico', station: 'OFFICINA-MANUT', phone: '+393471112233', email: 'giulia.verdi@example.com', status: 'In Servizio' });
+    expect(account.username).toBe(worker?.code.toLowerCase()); // nome utente = matricola
+    expect(created.body.state.employees.length).toBe(before.length + 1);
+    expect(created.body.notice?.message).toMatch(/Aggiunto al listone MANUTENZIONE con matricola EMP-\d+/);
+    expect(created.body.state.stats.absenteeism.MANUTENZIONE?.total).toBe(before.filter((e) => e.department === 'MANUTENZIONE').length + 1);
+    // il nuovo dipendente entra e trova il questionario
+    const giulia = await as(account.username, 'PasswordSicura1');
+    expect((await giulia.call<MeResponse>('GET', '/auth/me')).body.user).toMatchObject({ onboarded: false, employeeId: worker?.id });
+    expect((await (await as('capo.manutenzione')).state()).employees.some((e) => e.id === worker?.id)).toBe(true);
+  });
+
+  it('caporeparto e HR modificano i dati personali dalla scheda del lavoratore', async () => {
+    const capo = await as('capo.presse');
+    const rossi = (await capo.state()).employees.find((e) => e.id === 'emp-89421');
+    const res = await capo.call<MutationResponse<{ phone?: string }>>('PUT', '/employees/emp-89421', { ...rossi, name: 'Alessandro Rossi Bianchi', phone: '+39 320 555 6666', email: 'ale@example.com' });
+    expect(res.status).toBe(200);
+    expect(res.body.state.employees.find((e) => e.id === 'emp-89421')).toMatchObject({ name: 'Alessandro Rossi Bianchi', phone: '+393205556666', email: 'ale@example.com' });
+    // l'account del lavoratore segue nome e contatti
+    const users = (await (await as('hr.admin')).call<UserAccount[]>('GET', '/users')).body;
+    expect(users.find((u) => u.employeeId === 'emp-89421')).toMatchObject({ displayName: 'Alessandro Rossi Bianchi', phone: '+393205556666', email: 'ale@example.com' });
+    expect((await capo.call('PUT', '/employees/emp-89421', { ...rossi, phone: '12' })).status).toBe(400);
+    // fuori perimetro
+    const laser = await as('capo.laser');
+    expect((await laser.call('PUT', '/employees/emp-89421', { ...rossi, phone: '+39 320 555 6666' })).status).toBe(403);
   });
 
   it('il reset demo ricrea i dati e mantiene collegato chi lo ha chiesto', async () => {
@@ -483,8 +533,8 @@ describe('regole di business', () => {
 // ============================================================================
 describe('questionario iniziale', () => {
 
-  const contacts = { phone: '+39 333 765 4321', email: 'a.rossi@example.com' };
-  const profile = { name: 'Alessandro Rossi', department: 'PRESSE HF+TAGLIO', role: 'Addetto Taglio', station: 'TAGLIO-02', certs: ['Carrellista'] };
+  const contacts = { firstName: 'Alessandro', lastName: 'Rossi', phone: '+39 333 765 4321', email: 'a.rossi@example.com' };
+  const profile = { department: 'PRESSE HF+TAGLIO', role: 'Addetto Taglio', station: 'TAGLIO-02', certs: ['Carrellista'] };
 
   it('al primo accesso il dipendente conferma i dati e aggiorna il listone', async () => {
     const emp = await as('emp-89421');
@@ -550,9 +600,9 @@ describe('questionario iniziale', () => {
 
   it("l'HR inserisce solo i contatti; i nuovi account partono da compilare", async () => {
     const hr = await as('hr.admin');
-    const ok = await hr.call<MutationResponse<MeResponse['user']>>('POST', '/onboarding', { phone: '+41 79 123 45 67', email: 'hr@example.com', newOperators: [] });
+    const ok = await hr.call<MutationResponse<MeResponse['user']>>('POST', '/onboarding', { firstName: 'Ufficio', lastName: 'Personale', phone: '+41 79 123 45 67', email: 'hr@example.com', newOperators: [] });
     expect(ok.status).toBe(200);
-    expect(ok.body.result).toMatchObject({ onboarded: true, phone: '+41791234567' });
+    expect(ok.body.result).toMatchObject({ onboarded: true, phone: '+41791234567', displayName: 'Ufficio Personale' });
     const users = (await hr.call<UserAccount[]>('GET', '/users')).body;
     expect(users.find((u) => u.username === 'hr.admin')?.onboarded).toBe(true);
     expect(users.find((u) => u.username === 'capo.laser')?.onboarded).toBe(false);

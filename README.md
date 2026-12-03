@@ -121,7 +121,7 @@ richiedono la sessione.
 | POST | `/api/auth/login` | `{ username, password }` → cookie di sessione |
 | POST | `/api/auth/logout` | Chiude la sessione |
 | GET | `/api/auth/me` | Utente corrente |
-| POST | `/api/onboarding` | Questionario iniziale `{ phone, email, profile?, newOperators? }` |
+| POST | `/api/onboarding` | Questionario iniziale `{ firstName, lastName, phone, email, profile?, newOperators? }` |
 | GET | `/api/departments` | Organigramma (reparti, mansioni, postazioni) per il questionario |
 | POST | `/api/auth/password` | `{ currentPassword, newPassword }` |
 | GET | `/api/state` | Snapshot filtrato sul perimetro dell'utente |
@@ -139,7 +139,7 @@ richiedono la sessione.
 | GET | `/api/hr/kpis?department=` | KPI HR (`ALL` o id reparto) |
 | GET | `/api/hr/export.csv?department=` | `buste_paga_kpi_hr.csv` |
 | GET | `/api/hr/export.json?department=` | `estrazione_dati_hr_paghe.json` |
-| GET / POST | `/api/users` | Elenco / creazione account (HR): telefono ed e-mail obbligatori |
+| GET / POST | `/api/users` | Elenco / creazione account (HR): `{ role, firstName, lastName, phone, email, department?, employeeId?, jobRole?, station?, username?, password }`; per il dipendente aggiorna il listone |
 | PATCH | `/api/users/:id` | `{ active?, password? }` (HR) |
 | POST | `/api/notifications/read` | Segna come lette le notifiche del lavoratore |
 | POST | `/api/notifications/test-reminder` | Promemoria turno di prova (solo `DEMO_MODE`) |
@@ -165,6 +165,9 @@ richiedono la sessione.
 - **Calendario**: il dipendente vede i giorni da lunedì a venerdì con gli assenti del reparto (solo numeri,
   mai i nomi dei colleghi) e il massimo consentito; selezionando un giorno vede turno e disponibilità e
   solo allora può inviare la richiesta, con un avviso se verrà rifiutata in automatico.
+- **Domande guidate**: questionario e creazione degli accessi mostrano una domanda alla volta (nome, cognome,
+  cellulare con prefisso +39 già impostato, e-mail, reparto, mansione, postazione…); le risposte a scelta
+  passano da sole alla domanda successiva e alla fine c'è il riepilogo.
 - **Questionario iniziale**: al primo accesso di ogni account (dopo l'installazione) l'app chiede, prima di tutto il resto:
   - a tutti: **telefono ed e-mail**, validati e salvati sull'account e nel listone;
   - al dipendente: conferma o correzione dei propri dati nel listone (nome, reparto, mansione, postazione,
@@ -172,8 +175,13 @@ richiedono la sessione.
   - al caporeparto: verifica del listone del reparto e aggiunta degli operatori mancanti (matricola, nome,
     mansione, postazione), in un'unica transazione.
   Nel listone e in Utenti & Accessi si vede chi ha ancora il questionario da compilare.
-- **Account**: alla creazione di un accesso telefono ed e-mail sono obbligatori (il telefono viene normalizzato,
-  es. `0039 333 123.4567` → `+393331234567`).
+- **Account**: alla creazione di un accesso nome, cognome, telefono ed e-mail sono obbligatori (il telefono viene
+  normalizzato, es. `0039 333 123.4567` → `+393331234567`). Per un dipendente il reparto scelto aggiorna subito il
+  listone: nuovo lavoratore con la prima matricola libera (che diventa anche il nome utente), oppure lavoratore già
+  censito senza accesso, spostato nel reparto scelto.
+- **Scheda lavoratore**: nel listone caporeparto e HR toccano il nome di un lavoratore per aprirne la scheda: dati
+  personali (nome, cognome, cellulare, e-mail, con pulsanti Chiama / WhatsApp / Scrivi) e dati di lavoro. Nome e
+  contatti modificati si riflettono anche sull'account del lavoratore.
 - **Calendario assenze (caporeparto e HR)**: calendario lun–ven del reparto, consultabile da 6 mesi prima a 6 mesi
   dopo. Per ogni giorno mostra assenti/massimo; selezionando un giorno si vede l'elenco nominativo degli assenti
   (causale, periodo, stato della richiesta, turno). Si scorre giorno per giorno con le frecce, la tastiera o lo
@@ -202,6 +210,8 @@ richiedono la sessione.
 | Rifiuto per preavviso | Stesso utente → tocca il giorno lavorativo successivo → Permesso ROL → Rifiutato (Auto preavviso) |
 | Reparto piccolo | `emp-89441` Valentina Barbieri (QUALITA', 10 operatori, max 1) → collega in malattia fino a 3 giorni lavorativi da oggi → giorni pieni. MANUTENZIONE ha 8 operatori: ammesso comunque 1 assente |
 | Questionario | Primo accesso con qualsiasi account → contatti, poi dati del listone (dipendente) o verifica listone e aggiunta operatori (`capo.presse`) |
+| Nuovo dipendente | `hr.admin` › Utenti & Accessi › Nuovo accesso → Dipendente → domande → compare nel listone del reparto scelto |
+| Scheda lavoratore | `capo.presse` › Listone Reparto → tocca un nome → modifica cellulare o e-mail |
 | Calendario assenze | `capo.presse` › Calendario assenze → frecce ‹ › o swipe per scorrere i giorni; tra 5 e 7 giorni lavorativi ci sono 2 assenti su 2 |
 | Notifiche | Dopo un rifiuto la campanella mostra il contatore; aprendola si vede il prossimo promemoria turno e il pulsante «Prova promemoria turno» |
 | Rifiuto live | Due finestre: `emp-89421` invia Ferie, `capo.presse` › Permessi → Rifiuta → al dipendente arriva subito la notifica |

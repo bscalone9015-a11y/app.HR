@@ -33,6 +33,7 @@ import type {
 } from '../src/domain/api';
 import type { AttendanceRecord, DepartmentId, Employee, Justification, LeaveRequest, NotificationKind, OvertimeDecision, ScanEvent, WeekPlan } from '../src/domain/types';
 import { formatDate, nowHHMM, rangesOverlap, toISODate, uid, weekDayOf } from '../src/lib/dates';
+import { joinName } from '../src/domain/contacts';
 import { hashPassword, toSessionUser, verifyPassword } from './auth';
 import { repo, transaction, type Db, type UserRecord } from './db';
 
@@ -126,15 +127,15 @@ export function createServices(db: Db, clock: Clock) {
       : existing
         ? { monthlyHours: existing.monthlyHours, sicknessHours: existing.sicknessHours, otherAbsenceHours: existing.otherAbsenceHours, overtimeHours: existing.overtimeHours, balances: existing.balances }
         : PAYROLL_DEFAULTS;
-    // contatti e questionario restano quelli dichiarati dal lavoratore
+    // contatti: modificabili da caporeparto e HR (se omessi restano invariati)
     const employee: Employee = {
       ...input,
       ...payroll,
       code,
       name,
       id: existing?.id ?? code.toLowerCase(),
-      phone: existing?.phone,
-      email: existing?.email,
+      phone: input.phone ?? existing?.phone,
+      email: input.email ?? existing?.email,
       onboardedAt: existing?.onboardedAt,
     };
     writeEmployee(employee, existing);
@@ -156,8 +157,15 @@ export function createServices(db: Db, clock: Clock) {
       repo.moveEmployeeRequests(db, employee.id, employee.department);
       repo.moveEmployeeJustifications(db, employee.id, employee.department);
     }
-    for (const u of repo.users(db)) if (u.employeeId === employee.id && u.displayName !== employee.name) repo.updateUserProfile(db, u.id, employee.name, u.department);
+    for (const u of repo.users(db)) {
+      if (u.employeeId !== employee.id) continue;
+      if (u.displayName !== employee.name) repo.updateUserProfile(db, u.id, employee.name, u.department);
+      if (u.phone !== employee.phone || u.email !== employee.email) repo.setUserContacts(db, u.id, employee.phone, employee.email);
+    }
   };
+
+  /** Prima matricola libera (EMP-numero successivo al più alto) */
+  const nextEmployeeCode = () => `EMP-${repo.employees(db).reduce((m, e) => Math.max(m, Number(e.code.replace(/\D/g, '')) || 0), 89000) + 1}`;
 
   return {
     submitLeave(actor: SessionUser, input: LeaveInput): ServiceResult<LeaveRequest> {
@@ -441,6 +449,7 @@ export function createServices(db: Db, clock: Clock) {
         if (!user) throw notFound('Utente');
         const now = nowIso();
         const changes: string[] = [];
+        const displayName = joinName(input.firstName, input.lastName);
 
         if (user.role === 'DIPENDENTE') {
           const p = input.profile;
@@ -451,7 +460,8 @@ export function createServices(db: Db, clock: Clock) {
           // mansione e postazione tra quelle del reparto (o quelle già assegnate)
           if (!dept.roles.includes(p.role) && p.role !== e.role) throw new AppError(400, 'Mansione non valida', `Scegli una mansione del reparto ${dept.id}.`);
           if (!dept.stations.includes(p.station) && p.station !== e.station) throw new AppError(400, 'Postazione non valida', `Scegli una postazione del reparto ${dept.id}.`);
-          const next: Employee = { ...e, name: p.name, department: p.department, role: p.role, station: p.station, certs: p.certs, phone: input.phone, email: input.email, onboardedAt: now };
+          const next: Employee = { ...e, name: displayName, department: p.department, role: p.role, station: p.station, certs: p.certs, phone: input.phone, email: input.email, onboardedAt: now };
+          if (next.name !== e.name) changes.push(`nome ${next.name}`);
           if (next.department !== e.department) changes.push(`reparto ${e.department} → ${next.department}`);
           if (next.role !== e.role) changes.push(`mansione ${next.role}`);
           if (next.station !== e.station) changes.push(`postazione ${next.station}`);
@@ -479,6 +489,7 @@ export function createServices(db: Db, clock: Clock) {
         }
 
         repo.setUserContacts(db, user.id, input.phone, input.email, now);
+        if (displayName !== user.displayName) repo.updateUserProfile(db, user.id, displayName, user.department);
         repo.audit(db, 'onboarding.completed', { role: user.role, added }, now, actor.id);
         const updated = repo.user(db, user.id) as UserRecord;
         const parts = [
@@ -497,24 +508,53 @@ export function createServices(db: Db, clock: Clock) {
       return repo.users(db).map(toAccount);
     },
 
+    /**
+     * Nuovo accesso. Per il dipendente il reparto scelto aggiorna subito il listone:
+     * crea il lavoratore (con la prima matricola libera) o sposta/aggiorna quello indicato.
+     */
     createUser(actor: SessionUser, input: CreateUserInput): ServiceResult<UserAccount> {
       return transaction(db, () => {
         requireCap(actor, 'users.manage');
-        if (repo.userByUsername(db, input.username)) throw new AppError(409, 'Nome utente già in uso', input.username);
-        let displayName = input.displayName.trim();
+        const displayName = joinName(input.firstName, input.lastName);
+        let employeeId: string | undefined;
+        let defaultUsername: string | undefined;
+        let roster = '';
+
         if (input.role === 'DIPENDENTE') {
-          const e = getEmployee(input.employeeId ?? '');
-          if (repo.users(db).some((u) => u.employeeId === e.id)) throw new AppError(409, 'Account già presente', `${e.name} ha già un accesso.`);
-          displayName ||= e.name;
+          const dept = repo.department(db, input.department ?? '');
+          if (!dept) throw notFound('Reparto');
+          const existing = input.employeeId ? getEmployee(input.employeeId) : undefined;
+          if (existing && repo.users(db).some((u) => u.employeeId === existing.id)) throw new AppError(409, 'Account già presente', `${existing.name} ha già un accesso.`);
+          const role = input.jobRole ?? '';
+          const station = input.station ?? '';
+          if (!dept.roles.includes(role) && role !== existing?.role) throw new AppError(400, 'Mansione non valida', `Scegli una mansione del reparto ${dept.id}.`);
+          if (!dept.stations.includes(station) && station !== existing?.station) throw new AppError(400, 'Postazione non valida', `Scegli una postazione del reparto ${dept.id}.`);
+          const code = existing?.code ?? nextEmployeeCode();
+          const employee: Employee = existing
+            ? { ...existing, name: displayName, department: dept.id, role, station, phone: input.phone, email: input.email }
+            : { id: code.toLowerCase(), code, name: displayName, department: dept.id, role, station, certs: [], status: 'In Servizio', ...PAYROLL_DEFAULTS, phone: input.phone, email: input.email };
+          writeEmployee(employee, existing);
+          employeeId = employee.id;
+          defaultUsername = code.toLowerCase();
+          roster = !existing
+            ? `Aggiunto al listone ${dept.id} con matricola ${code}.`
+            : existing.department !== dept.id
+              ? `Spostato nel listone ${dept.id}.`
+              : `Listone ${dept.id} aggiornato.`;
+          repo.audit(db, existing ? 'employee.updated' : 'employee.created', { id: employee.id, code, via: 'user.create' }, nowIso(), actor.id);
         }
         if (input.role === 'CAPOREPARTO' && !repo.department(db, input.department ?? '')) throw notFound('Reparto');
+
+        const username = input.username ?? defaultUsername ?? '';
+        if (!username) throw new AppError(400, 'Nome utente obbligatorio');
+        if (repo.userByUsername(db, username)) throw new AppError(409, 'Nome utente già in uso', username);
         const user: UserRecord = {
           id: `u-${randomUUID()}`,
-          username: input.username,
-          displayName: displayName || input.username,
+          username,
+          displayName,
           passwordHash: hashPassword(input.password),
           role: input.role,
-          employeeId: input.role === 'DIPENDENTE' ? input.employeeId : undefined,
+          employeeId,
           department: input.role === 'CAPOREPARTO' ? input.department : undefined,
           active: true,
           createdAt: nowIso(),
@@ -522,13 +562,11 @@ export function createServices(db: Db, clock: Clock) {
           email: input.email,
         };
         repo.insertUser(db, user);
-        // i contatti dell'account compaiono anche nel listone
-        if (user.employeeId) {
-          const e = getEmployee(user.employeeId);
-          repo.upsertEmployee(db, { ...e, phone: input.phone, email: input.email });
-        }
         repo.audit(db, 'user.created', { id: user.id, username: user.username, role: user.role }, user.createdAt, actor.id);
-        return { result: toAccount(user), notice: { kind: 'success', title: 'Accesso creato', message: `${user.username} (${user.role})` } };
+        return {
+          result: toAccount(user),
+          notice: { kind: 'success', title: 'Accesso creato', message: [`${displayName} · utente ${username}.`, roster].filter(Boolean).join(' ') },
+        };
       });
     },
 
