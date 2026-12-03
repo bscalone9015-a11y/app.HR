@@ -1,13 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import { buildSeed } from './seed';
 import {
+  absenceStart,
   absentOnDay,
   checkAbsenceThreshold,
   checkNotice,
   computeHrKpis,
   departmentAbsenteeism,
   departmentCalendar,
+  dueShiftReminder,
   maxAbsentFor,
+  nextShiftReminder,
   weekdaysBetween,
   detectAnomalies,
   detectOvertime,
@@ -40,11 +43,19 @@ describe('regola assenteismo 10% sugli operatori del reparto', () => {
 
   it('i reparti demo hanno il numero di operatori previsto', () => {
     const count = (id: string) => seed.employees.filter((e) => e.department === id).length;
-    expect([count('PRESSE HF+TAGLIO'), count('LASER CUTTING+ SHOT BLASTING'), count("QUALITA'"), count('MANUTENZIONE'), count('WELDING LINE'), count('OFFICE')]).toEqual([20, 15, 10, 10, 18, 12]);
+    expect([count('PRESSE HF+TAGLIO'), count('LASER CUTTING+ SHOT BLASTING'), count("QUALITA'"), count('MANUTENZIONE'), count('WELDING LINE'), count('OFFICE')]).toEqual([20, 15, 10, 8, 18, 12]);
   });
 
-  it('il massimo di assenti è il 10% degli operatori, arrotondato per difetto', () => {
-    expect([20, 18, 15, 12, 10, 9, 8].map(maxAbsentFor)).toEqual([2, 1, 1, 1, 1, 0, 0]);
+  it('il massimo di assenti è il 10% degli operatori, arrotondato per difetto, e almeno 1 sotto i 10 operatori', () => {
+    expect([20, 18, 15, 12, 10, 9, 8, 3, 1, 0].map(maxAbsentFor)).toEqual([2, 1, 1, 1, 1, 1, 1, 1, 1, 0]);
+  });
+
+  it('nei reparti con meno di 10 operatori ammette 1 assente e motiva il rifiuto', () => {
+    const requests = [req('emp-89451', 'MANUTENZIONE', 'Approvato')];
+    expect(check('EMP-89452', 'MANUTENZIONE', '2026-12-08', '2026-12-08', requests)).toMatchObject({ allowed: true, max: 1, total: 8 });
+    const c = check('EMP-89452', 'MANUTENZIONE', '2026-12-09', '2026-12-09', requests);
+    expect(c.allowed).toBe(false);
+    expect(c.reason).toMatch(/1 assente ammesso nei reparti con meno di 10 operatori/);
   });
 
   it('calcola la percentuale di oggi sugli operatori (Qualità: 1 malattia / 10)', () => {
@@ -101,23 +112,76 @@ describe('regola assenteismo 10% sugli operatori del reparto', () => {
   });
 });
 
-describe('regola del preavviso', () => {
-  it('blocca ferie e permessi chiesti con meno di 2 giorni di anticipo', () => {
-    expect(checkNotice('Permesso ROL', '2026-12-02', TODAY)).toMatchObject({ allowed: false, firstAllowed: '2026-12-03' });
-    expect(checkNotice('Ferie', TODAY, TODAY).allowed).toBe(false);
-    expect(checkNotice('Ferie', '2026-11-30', TODAY).allowed).toBe(false);
-    expect(checkNotice('Permesso ROL', '2026-12-03', TODAY).allowed).toBe(true);
-    expect(checkNotice('Ferie', '2026-12-02', TODAY).reason).toMatch(/almeno 2 giorni prima/);
-    // giovedì 3/12: il preavviso scade di sabato, il primo giorno richiedibile è lunedì
-    expect(checkNotice('Ferie', '2026-12-04', '2026-12-03').firstAllowed).toBe('2026-12-07');
+describe('regola del preavviso di 48 ore', () => {
+  const at = (iso: string, hh: number, mm = 0) => {
+    const [y, m, d] = iso.split('-').map(Number);
+    return new Date(y!, m! - 1, d!, hh, mm);
+  };
+  const NOW = at(TODAY, 10); // martedì 1/12 ore 10:00
+
+  it("l'assenza inizia con il turno pianificato (mezzanotte nei giorni di riposo)", () => {
+    expect(absenceStart('2026-12-03', 'M')).toEqual(at('2026-12-03', 6));
+    expect(absenceStart('2026-12-03', 'N')).toEqual(at('2026-12-03', 22));
+    expect(absenceStart('2026-12-05', 'R')).toEqual(at('2026-12-05', 0));
+  });
+
+  it("conta le ore fino all'inizio del turno", () => {
+    // giovedì 3/12: turno M 06:00 → 44 ore, G 08:00 → 46 ore, P 14:00 → 52 ore
+    expect(checkNotice('Permesso ROL', absenceStart('2026-12-03', 'M'), NOW)).toMatchObject({ allowed: false, hoursLeft: 44 });
+    expect(checkNotice('Ferie', absenceStart('2026-12-03', 'G'), NOW).allowed).toBe(false);
+    expect(checkNotice('Ferie', absenceStart('2026-12-03', 'P'), NOW).allowed).toBe(true);
+    // esattamente 48 ore: consentito
+    expect(checkNotice('Ferie', at('2026-12-03', 10), NOW).allowed).toBe(true);
+    const ko = checkNotice('Ferie', absenceStart('2026-12-03', 'M'), NOW);
+    expect(ko.deadline).toEqual(at('2026-12-01', 6));
+    expect(ko.reason).toMatch(/almeno 48 ore prima dell'inizio del turno/);
+    expect(checkNotice('Ferie', absenceStart('2026-11-30', 'M'), NOW).allowed).toBe(false);
   });
 
   it('la malattia non richiede preavviso', () => {
-    expect(checkNotice('Malattia', TODAY, TODAY).allowed).toBe(true);
+    expect(checkNotice('Malattia', absenceStart(TODAY, 'M'), NOW).allowed).toBe(true);
   });
 
   it('elenca i soli giorni lavorativi', () => {
     expect(weekdaysBetween('2026-12-04', '2026-12-08')).toEqual(['2026-12-04', '2026-12-07', '2026-12-08']);
+  });
+});
+
+describe('promemoria turno', () => {
+  const seed = buildSeed(TODAY);
+  const emp = (code: string) => seed.employees.find((e) => e.code === code)!;
+  const rossi = emp('EMP-89421'); // turno M 06:00 da lunedì a venerdì
+  const at = (iso: string, hh: number, mm = 0) => {
+    const [y, m, d] = iso.split('-').map(Number);
+    return new Date(y!, m! - 1, d!, hh, mm);
+  };
+  const due = (e = rossi, now: Date, requests = seed.requests) => dueShiftReminder(e, seed.shifts[e.id], requests, now, toDay(now));
+  const toDay = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+  it('scatta solo nei 10 minuti prima dell\'inizio del turno', () => {
+    expect(due(rossi, at(TODAY, 5, 49))).toBeUndefined();
+    expect(due(rossi, at(TODAY, 5, 50))).toMatchObject({ date: TODAY, code: 'M' });
+    expect(due(rossi, at(TODAY, 5, 59))).toBeDefined();
+    expect(due(rossi, at(TODAY, 6, 0))).toBeUndefined();
+  });
+
+  it('solo da lunedì a venerdì, anche se il turno del sabato è lavorativo', () => {
+    const sabato = seed.employees.find((e) => seed.shifts[e.id]?.Sab === 'M')!;
+    expect(sabato).toBeDefined();
+    expect(due(sabato, at('2026-12-05', 5, 55))).toBeUndefined();
+    expect(due(sabato, at('2026-12-04', 5, 55))).toBeDefined();
+  });
+
+  it('non scatta nei giorni di assenza approvata né in malattia', () => {
+    const ferie = [req('emp-89421', 'PRESSE HF+TAGLIO', 'Approvato')]; // 9–10/12
+    expect(due(rossi, at('2026-12-09', 5, 55), ferie)).toBeUndefined();
+    expect(due(rossi, at('2026-12-11', 5, 55), ferie)).toBeDefined();
+    expect(due(emp('EMP-89443'), at(TODAY, 7, 55))).toBeUndefined(); // in malattia oggi
+  });
+
+  it('indica il prossimo promemoria in programma', () => {
+    const next = nextShiftReminder(rossi, seed.shifts[rossi.id], seed.requests, at(TODAY, 10), TODAY);
+    expect(next).toMatchObject({ date: '2026-12-02', at: at('2026-12-02', 5, 50) });
   });
 });
 

@@ -125,7 +125,7 @@ richiedono la sessione.
 | GET | `/api/state` | Snapshot filtrato sul perimetro dell'utente |
 | GET | `/api/events` | Stream SSE: evento `change` con la nuova versione dello stato |
 | GET | `/api/health` | Stato del server |
-| POST | `/api/leave-requests` | Nuova richiesta di assenza (applica la regola del 10%) |
+| POST | `/api/leave-requests` | Nuova richiesta di assenza (soglia del 10% e preavviso di 48 ore) |
 | POST | `/api/leave-requests/:id/decision` | `{ decision: "Approvato" \| "Rifiutato", reason? }` |
 | POST | `/api/justifications` | Giustificativa di mancata timbratura |
 | POST | `/api/justifications/:id/decision` | Approva (sana la timbratura) o rifiuta |
@@ -139,26 +139,36 @@ richiedono la sessione.
 | GET | `/api/hr/export.json?department=` | `estrazione_dati_hr_paghe.json` |
 | GET / POST | `/api/users` | Elenco / creazione account (HR) |
 | PATCH | `/api/users/:id` | `{ active?, password? }` (HR) |
+| POST | `/api/notifications/read` | Segna come lette le notifiche del lavoratore |
+| POST | `/api/notifications/test-reminder` | Promemoria turno di prova (solo `DEMO_MODE`) |
 | POST | `/api/admin/reset` | Ricarica i dati demo (HR, solo `DEMO_MODE`) |
 
 ## Regole principali
 
 - **Soglia del 10% sugli operatori**: gli operatori sono i lavoratori censiti nel listone del reparto.
   Ogni giorno possono essere assenti al massimo il 10% degli operatori, **arrotondato per difetto**
-  (20 operatori → 2, 15 → 1, 10 → 1, meno di 10 → 0). In un giorno sono assenti i lavoratori con una
+  (20 operatori → 2, 15 → 1, 10 → 1). Nei **reparti con meno di 10 operatori è sempre ammesso 1 assente**. In un giorno sono assenti i lavoratori con una
   richiesta `Approvato` o `In attesa` che copre quel giorno; per la sola giornata di oggi contano anche gli stati
   `Malattia` / `Assente / Permesso`.
 - **Rifiuto automatico 10%**: la soglia è verificata **per ogni giorno lavorativo** del periodo richiesto. Se in
   almeno un giorno gli assenti superano il massimo, il server salva la richiesta come `Rifiutato (Auto 10%)`
   indicando il giorno. Chi è già assente in quel giorno non fa salire il conteggio. Quando il manager rifiuta
   una richiesta in attesa, il posto si libera.
-- **Preavviso di 2 giorni**: ferie e permessi vanno chiesti almeno 2 giorni di calendario prima del primo
-  giorno di assenza (malattia esclusa). Altrimenti la richiesta è salvata come `Rifiutato (Auto preavviso)`.
+- **Preavviso di 48 ore**: ferie e permessi vanno chiesti almeno 48 ore prima dell'**inizio del turno** del primo
+  giorno di assenza (es. turno Mattino di venerdì alle 06:00 → entro mercoledì alle 06:00; nei giorni di riposo
+  conta la mezzanotte). La malattia è esclusa. Altrimenti la richiesta è salvata come `Rifiutato (Auto preavviso)`
+  con le ore mancanti e il termine. Nel calendario i giorni non più richiedibili sono tratteggiati.
   Le richieste devono iniziare e finire tra lunedì e venerdì.
 - I rifiuti automatici non aggiungono ore in busta paga e non occupano posti nella soglia.
 - **Calendario**: il dipendente vede i giorni da lunedì a venerdì con gli assenti del reparto (solo numeri,
   mai i nomi dei colleghi) e il massimo consentito; selezionando un giorno vede turno e disponibilità e
   solo allora può inviare la richiesta, con un avviso se verrà rifiutata in automatico.
+- **Notifiche al lavoratore** (campanella in alto, avviso a comparsa e, se autorizzato, notifica di sistema):
+  - **rifiuti**: rifiuto automatico (10% o preavviso), richiesta rifiutata dal caporeparto, giustificativa o
+    straordinario rifiutati, sempre con il motivo;
+  - **promemoria turno**: 10 minuti prima dell'inizio del turno, **solo da lunedì a venerdì**, mai nei giorni di
+    assenza approvata o se oggi il lavoratore risulta in malattia/assente. Il server controlla ogni 30 secondi e
+    invia un solo promemoria per turno. Il pannello mostra quando arriverà il prossimo.
 - **Ore in busta paga**: sono registrate solo all'approvazione (giorni lavorativi × 8h). `Malattia` va in
   ore malattia, le altre causali in altre assenze. Ferie, ROL e 104 scalano il relativo saldo; il saldo
   è ricontrollato anche al momento dell'approvazione.
@@ -175,7 +185,9 @@ richiedono la sessione.
 | Calendario | `emp-89421` Alessandro Rossi (PRESSE, 20 operatori, max 2 assenti) → tocca un giorno libero tra 2 settimane → Ferie → In attesa |
 | Rifiuto automatico 10% | Stesso utente → tocca uno dei giorni arancioni 2/2 (tra 5 e 7 giorni lavorativi) → Rifiutato (Auto 10%) |
 | Rifiuto per preavviso | Stesso utente → tocca il giorno lavorativo successivo → Permesso ROL → Rifiutato (Auto preavviso) |
-| Reparto piccolo | `emp-89441` Valentina Barbieri (QUALITA', 10 operatori, max 1) → collega in malattia fino a 3 giorni lavorativi da oggi → giorni pieni |
+| Reparto piccolo | `emp-89441` Valentina Barbieri (QUALITA', 10 operatori, max 1) → collega in malattia fino a 3 giorni lavorativi da oggi → giorni pieni. MANUTENZIONE ha 8 operatori: ammesso comunque 1 assente |
+| Notifiche | Dopo un rifiuto la campanella mostra il contatore; aprendola si vede il prossimo promemoria turno e il pulsante «Prova promemoria turno» |
+| Rifiuto live | Due finestre: `emp-89421` invia Ferie, `capo.presse` › Permessi → Rifiuta → al dipendente arriva subito la notifica |
 | Aggiornamento live | Due finestre (una in incognito): `emp-89473` (Riccardo Serra) e `capo.office`. La richiesta inviata dal dipendente compare subito al caporeparto |
 | Doppio check QR | `hr.admin` › Timbrature QR → scansione tornello / totem → log aggiornato anche in Doppio Check |
 | Giustificativa | Alessandro Rossi ha una Mancata Uscita → Invia giustificativa → `capo.presse` › Permessi & Giustificative |
@@ -183,6 +195,9 @@ richiedono la sessione.
 | Export paghe | `hr.admin` › HR & Paghe → CSV / JSON generati dal server |
 
 ## Limiti attuali
+
+- Le notifiche arrivano mentre l'app è aperta (anche in un'altra scheda). Con l'app chiusa servirebbe una PWA
+  con Web Push (service worker + chiavi VAPID), non ancora inclusa.
 
 - Un caporeparto gestisce un solo reparto; il limitatore dei login è in memoria (si azzera al riavvio).
 - SQLite è adatto a un singolo stabilimento con un solo processo server; per più istanze conviene PostgreSQL.

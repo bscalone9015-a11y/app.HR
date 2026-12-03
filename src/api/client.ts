@@ -85,6 +85,9 @@ export const api = {
   setShift: (b: ShiftInput): Mut => request('PUT', '/shifts', b),
   decideOvertime: (key: string, b: DecisionInput): Mut => request('POST', `/overtime/${enc(key)}/decision`, b),
   resetDemo: (): Mut => request('POST', '/admin/reset', {}),
+  // notifiche del lavoratore
+  markNotificationsRead: (): Mut => request('POST', '/notifications/read', {}),
+  testReminder: (): Mut => request('POST', '/notifications/test-reminder', {}),
 
   /** Scarica l'export paghe generato dal server */
   async exportPayroll(format: 'csv' | 'json', department: DepartmentId | 'ALL'): Promise<Blob> {

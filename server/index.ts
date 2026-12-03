@@ -46,7 +46,7 @@ if (repo.userCount(db) === 0) {
   }
 }
 
-const app = createApp({ db, demo, staticDir: production ? resolve('dist') : undefined });
+const app = createApp({ db, demo, staticDir: production ? resolve('dist') : undefined, reminderIntervalMs: 30_000 });
 const server = app.listen(port, () => {
   console.log(`[server] WorkShift Pro su http://localhost:${port} — db: ${dbPath} — TZ ${process.env.TZ}${demo ? ' — MODALITÀ DEMO' : ''}`);
 });

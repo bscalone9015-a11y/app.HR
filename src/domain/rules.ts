@@ -2,7 +2,7 @@
 // Pure business rules: absenteeism (10% rule), anomalies, overtime, HR KPIs.
 // No React / no store here, so everything is unit-testable.
 // ---------------------------------------------------------------------------
-import { ABSENCE_THRESHOLD, HOURS_PER_DAY, NOTICE_DAYS, NOTICE_EXEMPT, OVERTIME_TOLERANCE_MIN, SHIFTS } from './constants';
+import { ABSENCE_THRESHOLD, HOURS_PER_DAY, NOTICE_EXEMPT, NOTICE_HOURS, OVERTIME_TOLERANCE_MIN, REMINDER_MINUTES, SHIFTS, SMALL_DEPARTMENT } from './constants';
 import type {
   AnomalyKind,
   AttendanceRecord,
@@ -15,9 +15,10 @@ import type {
   OvertimeDecision,
   OvertimeEntry,
   RequestStatus,
+  ShiftCode,
   WeekPlan,
 } from './types';
-import { addDays, formatDate, hhmmToMinutes, weekDayOf, workingDaysBetween } from '../lib/dates';
+import { addDays, formatDate, formatDateTime, hhmmToMinutes, parseISO, weekDayOf, workingDaysBetween } from '../lib/dates';
 
 export const ACTIVE_STATUSES: RequestStatus[] = ['Approvato', 'In attesa'];
 
@@ -44,8 +45,12 @@ export const weekdaysBetween = (startISO: string, endISO: string): string[] => {
 export const departmentHeadcount = (deptId: DepartmentId, employees: Employee[]): number =>
   employees.filter((e) => e.department === deptId).length;
 
-/** Assenti massimi consentiti in un giorno: 10% degli operatori, arrotondato per difetto */
-export const maxAbsentFor = (operators: number): number => Math.floor((operators * ABSENCE_THRESHOLD) / 100 + 1e-9);
+/**
+ * Assenti massimi consentiti in un giorno: 10% degli operatori, arrotondato per difetto.
+ * Nei reparti con meno di 10 operatori è sempre ammesso 1 assente.
+ */
+export const maxAbsentFor = (operators: number): number =>
+  operators <= 0 ? 0 : operators < SMALL_DEPARTMENT ? 1 : Math.floor((operators * ABSENCE_THRESHOLD) / 100 + 1e-9);
 
 /**
  * Lavoratori del reparto assenti in un giorno: richieste attive (Approvato / In attesa)
@@ -153,35 +158,94 @@ export const checkAbsenceThreshold = (
     reason: allowed
       ? undefined
       : `Rifiuto automatico: il ${formatDate(worst.day)} il reparto ${dept.id} avrebbe ${worst.absent} assenti su ${total} operatori ` +
-        `(${projectedPercent.toFixed(1)}%), oltre il massimo di ${max} consentito dalla soglia del ${ABSENCE_THRESHOLD}%.`,
+        `(${projectedPercent.toFixed(1)}%), oltre il massimo di ${max} ` +
+        (total < SMALL_DEPARTMENT
+          ? `assente ammesso nei reparti con meno di ${SMALL_DEPARTMENT} operatori.`
+          : `consentito dalla soglia del ${ABSENCE_THRESHOLD}%.`),
   };
 };
 
-/** Primo giorno lavorativo richiedibile rispettando il preavviso */
-export const firstAllowedDay = (today: string): string => {
-  let d = addDays(today, NOTICE_DAYS);
-  while (!isWeekday(d)) d = addDays(d, 1);
+/** Inizio dell'assenza: inizio del turno pianificato nel giorno (mezzanotte se è un giorno di riposo) */
+export const absenceStart = (day: string, code?: ShiftCode): Date => {
+  const def = code ? SHIFTS[code] : undefined;
+  const [h, m] = (def?.working && def.start ? def.start : '00:00').split(':').map(Number);
+  const d = parseISO(day);
+  d.setHours(h ?? 0, m ?? 0, 0, 0);
   return d;
 };
 
 export interface NoticeCheck {
   allowed: boolean;
-  firstAllowed: string;
+  /** Ore mancanti all'inizio dell'assenza al momento della richiesta */
+  hoursLeft: number;
+  /** Ultimo momento utile per inviare la richiesta */
+  deadline: Date;
   reason?: string;
 }
 
-/** Regola del preavviso: permessi e ferie vanno chiesti almeno NOTICE_DAYS giorni prima (malattia esclusa) */
-export const checkNotice = (type: LeaveType, startDate: string, today: string): NoticeCheck => {
-  const firstAllowed = firstAllowedDay(today);
-  const allowed = NOTICE_EXEMPT.includes(type) || startDate >= firstAllowed;
+/**
+ * Regola del preavviso: ferie e permessi vanno chiesti almeno NOTICE_HOURS ore prima
+ * dell'inizio del turno del primo giorno di assenza (malattia esclusa).
+ */
+export const checkNotice = (type: LeaveType, start: Date, now: Date): NoticeCheck => {
+  const hoursLeft = (start.getTime() - now.getTime()) / 3_600_000;
+  const deadline = new Date(start.getTime() - NOTICE_HOURS * 3_600_000);
+  const allowed = NOTICE_EXEMPT.includes(type) || hoursLeft >= NOTICE_HOURS;
   return {
     allowed,
-    firstAllowed,
+    hoursLeft,
+    deadline,
     reason: allowed
       ? undefined
-      : `Rifiuto automatico: ${type} va richiesto almeno ${NOTICE_DAYS} giorni prima. ` +
-        `Per il ${formatDate(startDate)} il preavviso è insufficiente (primo giorno richiedibile: ${formatDate(firstAllowed)}).`,
+      : `Rifiuto automatico: ${type} va richiesto almeno ${NOTICE_HOURS} ore prima dell'inizio del turno ` +
+        `(${formatDateTime(start.toISOString())}). Mancano ${Math.max(0, Math.floor(hoursLeft))} ore: ` +
+        `la richiesta andava inviata entro ${formatDateTime(deadline.toISOString())}.`,
   };
+};
+
+// ---------------------------------------------------------------------------
+// Promemoria turno: 10 minuti prima dell'inizio, solo da lunedì a venerdì
+// ---------------------------------------------------------------------------
+export interface ShiftReminder {
+  date: string;
+  code: ShiftCode;
+  /** Inizio del turno */
+  start: Date;
+  /** Momento del promemoria */
+  at: Date;
+}
+
+/** Promemoria per il turno di un giorno: solo lun–ven, turni lavorativi e lavoratore non assente */
+export const shiftReminderFor = (
+  employee: Employee,
+  plan: WeekPlan | undefined,
+  requests: LeaveRequest[],
+  day: string,
+  today: string,
+): ShiftReminder | undefined => {
+  if (!isWeekday(day)) return undefined;
+  const code = plan?.[weekDayOf(day)];
+  const def = code ? SHIFTS[code] : undefined;
+  if (!code || !def?.working || !def.start) return undefined;
+  if (day === today && isAbsentStatus(employee)) return undefined;
+  if (requests.some((r) => r.employeeId === employee.id && r.status === 'Approvato' && r.startDate <= day && r.endDate >= day)) return undefined;
+  const start = absenceStart(day, code);
+  return { date: day, code, start, at: new Date(start.getTime() - REMINDER_MINUTES * 60_000) };
+};
+
+/** Promemoria da inviare adesso: siamo nei 10 minuti che precedono l'inizio del turno di oggi */
+export const dueShiftReminder = (employee: Employee, plan: WeekPlan | undefined, requests: LeaveRequest[], now: Date, today: string) => {
+  const r = shiftReminderFor(employee, plan, requests, today, today);
+  return r && now >= r.at && now < r.start ? r : undefined;
+};
+
+/** Prossimo promemoria in programma (entro due settimane) */
+export const nextShiftReminder = (employee: Employee, plan: WeekPlan | undefined, requests: LeaveRequest[], now: Date, today: string) => {
+  for (let i = 0; i < 15; i++) {
+    const r = shiftReminderFor(employee, plan, requests, addDays(today, i), today);
+    if (r && r.at > now) return r;
+  }
+  return undefined;
 };
 
 export const leaveHours = (startDate: string, endDate: string): number =>

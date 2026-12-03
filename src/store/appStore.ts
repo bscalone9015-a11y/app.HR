@@ -8,6 +8,7 @@ import { api, ApiError, setUnauthorizedHandler } from '../api/client';
 import type { AuthConfig, EmployeeInput, MutationResponse, Notice, Snapshot } from '../domain/api';
 import type { SessionUser } from '../domain/permissions';
 import type { AnomalyKind, DepartmentId, JustificationReason, LeaveType, ScanTarget, ShiftCode, WeekDay } from '../domain/types';
+import { showSystemNotification } from '../lib/systemNotify';
 import { useToasts } from './toastStore';
 
 export type { EmployeeInput } from '../domain/api';
@@ -49,6 +50,8 @@ interface AppActions {
   setShift: (employeeId: string, day: WeekDay, code: ShiftCode) => Promise<boolean>;
   decideOvertime: (key: string, decision: 'Approvato' | 'Rifiutato') => Promise<boolean>;
   resetDemo: () => Promise<boolean>;
+  markNotificationsRead: () => Promise<boolean>;
+  testReminder: () => Promise<boolean>;
 }
 
 export interface AppState extends Snapshot, AppActions {
@@ -74,14 +77,25 @@ const EMPTY: Snapshot = {
   shifts: {},
   overtimeDecisions: {},
   scans: [],
+  notifications: [],
 };
 
 const notify = (n?: Notice) => n && useToasts.getState().push(n.kind, n.title, n.message);
 
 export const useApp = create<AppState>()((set, get) => {
   /** Applica uno snapshot solo se più recente di quello attuale (risposte fuori ordine) */
-  const apply = (s: Snapshot) => {
-    if (s.version >= get().version) set({ ...s, status: 'ready', error: undefined });
+  const apply = (s: Snapshot, opts: { announce?: boolean } = { announce: true }) => {
+    if (s.version < get().version) return;
+    // notifiche nuove arrivate da aggiornamenti live (non al primo caricamento)
+    if (opts.announce && get().status === 'ready') {
+      const known = new Set(get().notifications.map((n) => n.id));
+      for (const n of s.notifications)
+        if (!known.has(n.id) && !n.readAt) {
+          useToasts.getState().push(n.kind === 'rifiuto' ? 'warning' : 'info', n.title, n.message);
+          showSystemNotification(n.title, n.message, n.id);
+        }
+    }
+    set({ ...s, status: 'ready', error: undefined });
   };
 
   const signedOut = (notice?: Notice) => {
@@ -95,7 +109,8 @@ export const useApp = create<AppState>()((set, get) => {
   const mutate = async (call: () => Promise<MutationResponse>): Promise<boolean> => {
     try {
       const res = await call();
-      apply(res.state);
+      // l'esito dell'azione appena fatta è già nel messaggio: non si ripete come notifica
+      apply(res.state, { announce: false });
       notify(res.notice);
       return true;
     } catch (err) {
@@ -179,6 +194,16 @@ export const useApp = create<AppState>()((set, get) => {
     setShift: (employeeId, day, code) => mutate(() => api.setShift({ employeeId, day, code })),
     decideOvertime: (key, decision) => mutate(() => api.decideOvertime(key, { decision })),
     resetDemo: () => mutate(() => api.resetDemo()),
+    // segna come lette senza mostrare messaggi
+    markNotificationsRead: async () => {
+      try {
+        apply((await api.markNotificationsRead()).state, { announce: false });
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    testReminder: () => mutate(() => api.testReminder()),
   };
 });
 

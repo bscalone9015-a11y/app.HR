@@ -3,6 +3,7 @@ import type { Role, SessionUser } from './permissions';
 import type { AbsenteeismSnapshot } from './rules';
 import type {
   AnomalyKind,
+  AppNotification,
   AttendanceRecord,
   Department,
   DepartmentId,
@@ -45,6 +46,8 @@ export interface Snapshot {
   shifts: Record<string, WeekPlan>;
   overtimeDecisions: Record<string, OvertimeDecision>;
   scans: ScanEvent[];
+  /** Notifiche del lavoratore collegato all'account (vuoto per chi non è un lavoratore) */
+  notifications: AppNotification[];
 }
 
 /** Risposta di ogni mutazione: esito, eventuale notifica e stato aggiornato */

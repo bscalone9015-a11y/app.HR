@@ -43,13 +43,13 @@ import { AppError, createServices, type ServiceResult } from '../server/services
 import { DatabaseSync, loadSqlite } from './sqlite';
 
 /** Versione dei dati demo: se cambia, i dati salvati nel browser vengono rigenerati */
-const DATA_VERSION = 'v3';
+const DATA_VERSION = 'v4';
 const DB_KEY = `workshift-demo-db-${DATA_VERSION}`;
 const VERSION_KEY = `workshift-demo-version-${DATA_VERSION}`;
 const TOKEN_KEY = `workshift-demo-session-${DATA_VERSION}`;
 /** Numero di salvataggi: ogni scheda si riallinea se un'altra ha salvato dopo di lei */
 const REV_KEY = `workshift-demo-rev-${DATA_VERSION}`;
-const OLD_KEYS = ['workshift-demo-db', 'workshift-demo-version', 'workshift-demo-rev'];
+const OLD_KEYS = ['workshift-demo-db', 'workshift-demo-version', 'workshift-demo-rev', ...['db', 'version', 'rev'].map((k) => `workshift-demo-${k}-v3`)];
 
 const store = {
   get: (s: Storage | undefined, k: string) => {
@@ -145,7 +145,20 @@ export async function startDemoServer() {
   persist();
 
   const today = () => toISODate(clock());
-  const snapshotFor = (user: SessionUser): Snapshot => scopeSnapshot(loadState(db), version, user, today());
+  const snapshotFor = (user: SessionUser): Snapshot =>
+    scopeSnapshot(loadState(db), version, user, today(), user.employeeId ? repo.notificationsFor(db, user.employeeId) : []);
+
+  // promemoria turno (10 minuti prima, lun–ven): controllati ogni 30 secondi
+  const runReminders = () => {
+    try {
+      sync();
+      if (services.runShiftReminders() > 0) changed();
+    } catch (err) {
+      console.error(err);
+    }
+  };
+  setInterval(runReminders, 30_000);
+  setTimeout(runReminders, 2_000);
   const json = (body: unknown, status = 200): Out => ({ status, body });
   const parse = <S extends z.ZodTypeAny>(schema: S, body: unknown): z.infer<S> => {
     const p = schema.safeParse(body ?? {});
@@ -245,6 +258,8 @@ export async function startDemoServer() {
       if (m(/^\/api\/overtime\/([^/]+)\/decision$/))
         return mutation(a, services.decideOvertime(a, id(/^\/api\/overtime\/([^/]+)\/decision$/), parse(decisionSchema, body).decision));
       if (path === '/api/users') return mutation(a, services.createUser(a, parse(createUserSchema, body)), 201);
+      if (path === '/api/notifications/read') return mutation(a, services.markNotificationsRead(a));
+      if (path === '/api/notifications/test-reminder') return mutation(a, services.sendTestReminder(a));
       if (path === '/api/admin/reset') {
         need(a, 'demo.reset');
         const t = clock();

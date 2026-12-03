@@ -18,7 +18,7 @@ const OPERATORS: Record<DepartmentId, number> = {
   'PRESSE HF+TAGLIO': 20,
   'LASER CUTTING+ SHOT BLASTING': 15,
   "QUALITA'": 10,
-  MANUTENZIONE: 10,
+  MANUTENZIONE: 8,
   'WELDING LINE': 18,
   OFFICE: 12,
 };

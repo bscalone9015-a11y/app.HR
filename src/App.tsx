@@ -4,6 +4,7 @@ import { Badge, Button, cx } from './components/ui/primitives';
 import { can, ROLE_LABEL } from './domain/permissions';
 import { ChangePasswordModal } from './features/auth/ChangePasswordModal';
 import { LoginPage } from './features/auth/LoginPage';
+import { NotificationBell } from './features/notifications/NotificationBell';
 import { EmployeeView } from './features/employee/EmployeeView';
 import { ManagerView } from './features/manager/ManagerView';
 import { useApp } from './store/appStore';
@@ -113,6 +114,7 @@ function Workspace() {
               <span aria-hidden className={cx('h-2 w-2 rounded-full', live ? 'bg-emerald-500' : 'bg-amber-500')} />
               {live ? 'Live' : 'Offline'}
             </span>
+            {user.employeeId && <NotificationBell employeeId={user.employeeId} />}
             <UserMenu
               name={user.displayName}
               role={ROLE_LABEL[user.role]}

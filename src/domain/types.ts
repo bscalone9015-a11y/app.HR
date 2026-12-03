@@ -160,3 +160,19 @@ export interface ScanEvent {
   at: string;
   token: string;
 }
+
+// ---------------------------------------------------------------------------
+// Notifiche al lavoratore
+// ---------------------------------------------------------------------------
+export type NotificationKind = 'rifiuto' | 'turno';
+
+export interface AppNotification {
+  id: string;
+  employeeId: string;
+  kind: NotificationKind;
+  title: string;
+  message: string;
+  /** ISO datetime */
+  createdAt: string;
+  readAt?: string;
+}

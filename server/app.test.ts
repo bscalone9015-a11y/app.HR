@@ -12,6 +12,7 @@ import { addDays, toISODate } from '../src/lib/dates';
 import { createApp } from './app';
 import { DEMO_PASSWORD, LoginLimiter, seedDemoUsers } from './auth';
 import { MIGRATIONS, openDatabase, repo, seedDatabase, type Db } from './db';
+import { createServices } from './services';
 
 // martedì 1 dicembre 2026, 10:00 ora locale
 const NOW = new Date(2026, 11, 1, 10, 0, 0);
@@ -153,6 +154,8 @@ describe('autenticazione', () => {
     await start({ demo: false });
     const prod = (await anon().call<AuthConfig>('GET', '/auth/config')).body;
     expect(prod).toEqual({ demo: false });
+    // il promemoria di prova esiste solo in demo
+    expect((await (await as('emp-89421')).call('POST', '/notifications/test-reminder', {})).status).toBe(403);
   });
 });
 
@@ -319,7 +322,7 @@ describe('ruolo HR', () => {
 describe('regole di business', () => {
   it('rifiuta automaticamente oltre il 10% senza ore in busta paga', async () => {
     const emp = await as('emp-89441'); // QUALITA': 1/10 in malattia fino a ven 4/12
-    const day = addDays(TODAY, 2);
+    const day = addDays(TODAY, 3);
     const { status, body } = await emp.call('POST', '/leave-requests', leave('emp-89441', { startDate: day, endDate: day }));
     expect(status).toBe(201);
     expect(body.result).toMatchObject({ status: 'Rifiutato (Auto 10%)', hours: 0 });
@@ -333,19 +336,73 @@ describe('regole di business', () => {
     expect((res.body.result as { reason: string }).reason).toMatch(/08 dic/);
   });
 
-  it('rifiuta automaticamente i permessi chiesti con meno di 2 giorni di preavviso', async () => {
+  it('rifiuta automaticamente i permessi chiesti meno di 48 ore prima del turno', async () => {
     const emp = await as('emp-89421');
     const tomorrow = addDays(TODAY, 1);
     const res = await emp.call('POST', '/leave-requests', leave('emp-89421', { type: 'Permesso ROL', startDate: tomorrow, endDate: tomorrow }));
     expect(res.status).toBe(201);
     expect(res.body.notice?.title).toBe('Rifiutato (Auto preavviso)');
     expect(res.body.result).toMatchObject({ status: 'Rifiutato (Auto preavviso)', hours: 0 });
-    expect((res.body.result as { reason: string }).reason).toMatch(/almeno 2 giorni prima/);
+    expect((res.body.result as { reason: string }).reason).toMatch(/almeno 48 ore prima/);
+    // giovedì 3/12 alle 06:00 (turno M): da martedì 10:00 mancano 44 ore → rifiutato anche se mancano "2 giorni"
+    const thu = addDays(TODAY, 2);
+    expect((await emp.call('POST', '/leave-requests', leave('emp-89421', { startDate: thu, endDate: thu }))).body.result).toMatchObject({ status: 'Rifiutato (Auto preavviso)' });
     // la richiesta respinta non occupa posti nella soglia
     expect(res.body.state.stats.calendar['PRESSE HF+TAGLIO']?.[tomorrow]).toBe(0);
     // la malattia non richiede preavviso
     const sick = await emp.call('POST', '/leave-requests', leave('emp-89421', { type: 'Malattia', startDate: tomorrow, endDate: tomorrow }));
     expect(sick.body.result).toMatchObject({ status: 'In attesa' });
+  });
+
+  it('notifica al lavoratore i rifiuti automatici e quelli del caporeparto', async () => {
+    const emp = await as('emp-89422'); // Sara Esposito, PRESSE
+    const tomorrow = addDays(TODAY, 1);
+    const auto = await emp.call('POST', '/leave-requests', leave('emp-89422', { type: 'Permesso ROL', startDate: tomorrow, endDate: tomorrow }));
+    expect(auto.body.state.notifications[0]).toMatchObject({ kind: 'rifiuto', employeeId: 'emp-89422' });
+    expect(auto.body.state.notifications[0]?.message).toMatch(/48 ore/);
+
+    const capo = await as('capo.presse');
+    await capo.call('POST', '/leave-requests/req-seed-1/decision', { decision: 'Rifiutato', reason: 'Picco produttivo' });
+    expect((await capo.state()).notifications).toEqual([]); // il caporeparto non riceve le notifiche dei lavoratori
+    const mine = (await emp.state()).notifications;
+    expect(mine).toHaveLength(2);
+    expect(mine[0]).toMatchObject({ kind: 'rifiuto', title: 'Ferie rifiutato dal caporeparto' });
+    expect(mine[0]?.message).toMatch(/Picco produttivo/);
+    // un collega non vede le notifiche altrui
+    expect((await (await as('emp-89421')).state()).notifications).toEqual([]);
+
+    const read = await emp.call('POST', '/notifications/read', {});
+    expect(read.status).toBe(200);
+    expect(read.body.state.notifications.every((n) => n.readAt)).toBe(true);
+    expect((await capo.call('POST', '/notifications/read', {})).status).toBe(403);
+  });
+
+  it('invia il promemoria 10 minuti prima del turno, una sola volta e solo da lunedì a venerdì', () => {
+    const at = (iso: string, hh: number, mm: number) => {
+      const [y, m, d] = iso.split('-').map(Number);
+      return new Date(y!, m! - 1, d!, hh, mm);
+    };
+    const run = (now: Date) => createServices(db, () => now).runShiftReminders();
+    const rossi = () => repo.notificationsFor(db, 'emp-89421').filter((n) => n.kind === 'turno');
+    expect(run(at(TODAY, 5, 40))).toBe(0);
+    expect(run(at(TODAY, 5, 52))).toBeGreaterThan(0); // tutti i turni M delle 06:00
+    expect(rossi()).toHaveLength(1);
+    expect(rossi()[0]?.title).toBe('Il tuo turno inizia tra 10 minuti');
+    expect(run(at(TODAY, 5, 55))).toBe(0); // nessun doppione
+    expect(rossi()).toHaveLength(1);
+    // sabato: nessun promemoria anche per chi ha il turno M
+    expect(run(at('2026-12-05', 5, 55))).toBe(0);
+    // malattia in corso (Qualità, turno G 08:00): nessun promemoria
+    run(at(TODAY, 7, 52));
+    expect(repo.notificationsFor(db, 'emp-89443')).toEqual([]);
+    expect(repo.notificationsFor(db, 'emp-89441').filter((n) => n.kind === 'turno')).toHaveLength(1);
+  });
+
+  it('in demo invia un promemoria di prova del prossimo turno', async () => {
+    const res = await (await as('emp-89421')).call('POST', '/notifications/test-reminder', {});
+    expect(res.status).toBe(200);
+    expect(res.body.state.notifications[0]).toMatchObject({ kind: 'turno', title: 'Il tuo turno inizia tra 10 minuti (prova)' });
+    expect(res.body.state.notifications[0]?.message).toMatch(/Mattino 06:00–14:00/);
   });
 
   it('accetta solo richieste che iniziano e finiscono in un giorno lavorativo', async () => {
@@ -447,7 +504,7 @@ describe('infrastruttura', () => {
       first.close();
       const second = openDatabase(path);
       expect((second.prepare('SELECT COUNT(*) AS n FROM users').get() as { n: number }).n).toBeGreaterThan(25);
-      expect((second.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(3);
+      expect((second.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(4);
       second.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -466,7 +523,7 @@ describe('infrastruttura', () => {
         INSERT INTO leave_requests (id, employee_id, department, type, start_date, end_date, status, created_at) VALUES ('r1', 'e1', 'OFFICE', 'Ferie', '2026-12-07', '2026-12-07', 'Rifiutato (Auto 10%)', '2026-12-01');`);
       old.close();
       const migrated = openDatabase(path);
-      expect((migrated.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(3);
+      expect((migrated.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(4);
       expect(repo.requests(migrated).map((r) => [r.id, r.status])).toEqual([['r1', 'Rifiutato (Auto 10%)']]);
       expect(repo.departments(migrated)[0]).toEqual({ id: 'OFFICE', lead: 'Lead', roles: [], stations: [] });
       migrated.prepare("UPDATE leave_requests SET status = 'Rifiutato (Auto preavviso)' WHERE id = 'r1'").run();

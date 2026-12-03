@@ -12,7 +12,9 @@ import type {
   DepartmentId,
   Employee,
   Justification,
+  AppNotification,
   LeaveRequest,
+  NotificationKind,
   OvertimeDecision,
   ScanEvent,
   ShiftCode,
@@ -177,6 +179,21 @@ export const MIGRATIONS: string[] = [
   CREATE INDEX idx_requests_employee ON leave_requests(employee_id);
   CREATE INDEX idx_requests_dates ON leave_requests(start_date, end_date);
   ALTER TABLE departments DROP COLUMN total_employees;
+  `,
+  // v4 — notifiche al lavoratore (rifiuti e promemoria turno)
+  `
+  CREATE TABLE notifications (
+    id          TEXT PRIMARY KEY,
+    employee_id TEXT NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+    kind        TEXT NOT NULL CHECK (kind IN ('rifiuto','turno')),
+    title       TEXT NOT NULL,
+    message     TEXT NOT NULL DEFAULT '',
+    created_at  TEXT NOT NULL,
+    read_at     TEXT,
+    -- evita doppioni (es. un solo promemoria per turno)
+    dedupe_key  TEXT UNIQUE
+  );
+  CREATE INDEX idx_notifications_employee ON notifications(employee_id, created_at DESC);
   `,
 ];
 
@@ -436,13 +453,36 @@ export const repo = {
   insertScan: (db: Db, s: ScanEvent) =>
     db.prepare('INSERT INTO scans (id, employee_id, target, station, at, token) VALUES (?, ?, ?, ?, ?, ?)').run(s.id, s.employeeId, s.target, s.station, s.at, s.token),
 
+  // -------------------------------------------------------------------------
+  // Notifiche
+  // -------------------------------------------------------------------------
+  notificationsFor: (db: Db, employeeId: string, limit = 30): AppNotification[] =>
+    (db.prepare('SELECT * FROM notifications WHERE employee_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?').all(employeeId, limit) as Row[]).map((r) => ({
+      id: String(r.id),
+      employeeId: String(r.employee_id),
+      kind: r.kind as NotificationKind,
+      title: String(r.title),
+      message: String(r.message),
+      createdAt: String(r.created_at),
+      readAt: r.read_at == null ? undefined : String(r.read_at),
+    })),
+  /** Inserisce la notifica; con dedupeKey già presente non fa nulla. Restituisce true se inserita */
+  insertNotification: (db: Db, n: AppNotification, dedupeKey?: string): boolean =>
+    Number(
+      db
+        .prepare('INSERT OR IGNORE INTO notifications (id, employee_id, kind, title, message, created_at, dedupe_key) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .run(n.id, n.employeeId, n.kind, n.title, n.message, n.createdAt, dedupeKey ?? null).changes,
+    ) > 0,
+  markNotificationsRead: (db: Db, employeeId: string, at: string) =>
+    db.prepare('UPDATE notifications SET read_at = ? WHERE employee_id = ? AND read_at IS NULL').run(at, employeeId),
+
   audit: (db: Db, action: string, detail: Record<string, unknown>, at: string, userId?: string) =>
     db.prepare('INSERT INTO audit_log (at, action, detail, user_id) VALUES (?, ?, ?, ?)').run(at, action, JSON.stringify(detail), userId ?? null),
 
   isEmpty: (db: Db) => (db.prepare('SELECT COUNT(*) AS n FROM departments').get() as { n: number }).n === 0,
 
   wipe: (db: Db) =>
-    db.exec(`DELETE FROM sessions; DELETE FROM users; DELETE FROM scans; DELETE FROM overtime_decisions; DELETE FROM shifts;
+    db.exec(`DELETE FROM notifications; DELETE FROM sessions; DELETE FROM users; DELETE FROM scans; DELETE FROM overtime_decisions; DELETE FROM shifts;
              DELETE FROM attendance; DELETE FROM justifications; DELETE FROM leave_requests; DELETE FROM employees;
              DELETE FROM departments;`),
 

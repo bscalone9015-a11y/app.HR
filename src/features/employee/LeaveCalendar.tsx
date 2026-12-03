@@ -1,10 +1,10 @@
-import { useMemo, useState, type FormEvent } from 'react';
-import { ABSENCE_THRESHOLD, BALANCE_FOR_LEAVE, NOTICE_DAYS, NOTICE_EXEMPT, SHIFT_STYLE, SHIFTS } from '../../domain/constants';
-import { ACTIVE_STATUSES, firstAllowedDay, leaveHours, weekdaysBetween } from '../../domain/rules';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { BALANCE_FOR_LEAVE, NOTICE_HOURS, SHIFT_STYLE, SHIFTS } from '../../domain/constants';
+import { absenceStart, ACTIVE_STATUSES, checkNotice, leaveHours, weekdaysBetween } from '../../domain/rules';
 import { LEAVE_TYPES, type Employee, type LeaveRequest, type LeaveType } from '../../domain/types';
 import { useApp } from '../../store/appStore';
 import { Button, Card, cx, Field, inputCls, StatusBadge } from '../../components/ui/primitives';
-import { addDays, addMonths, formatDate, parseISO, todayISO, weekDayOf } from '../../lib/dates';
+import { addDays, addMonths, formatDate, formatDateTime, parseISO, todayISO, weekDayOf } from '../../lib/dates';
 
 const WEEKDAYS = ['Lun', 'Mar', 'Mer', 'Gio', 'Ven'] as const;
 /** Mesi consultabili oltre quello corrente */
@@ -54,7 +54,14 @@ export function LeaveCalendar({ employee }: { employee: Employee }) {
 
   const mine = useMemo(() => requests.filter((r) => r.employeeId === employee.id), [requests, employee.id]);
   const max = snap?.max ?? 0;
-  const firstAllowed = firstAllowedDay(today);
+  // il preavviso si misura in ore: l'ora corrente si aggiorna ogni minuto
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const t = setInterval(() => setNow(new Date()), 60_000);
+    return () => clearInterval(t);
+  }, []);
+  /** Meno di 48 ore all'inizio del turno di quel giorno */
+  const tooSoonFor = (day: string) => absenceStart(day, plan?.[weekDayOf(day)]).getTime() - now.getTime() < NOTICE_HOURS * 3_600_000;
 
   /** Richieste attive del lavoratore che coprono il giorno */
   const ownOn = (day: string) => mine.filter((r) => r.startDate <= day && r.endDate >= day);
@@ -71,7 +78,7 @@ export function LeaveCalendar({ employee }: { employee: Employee }) {
   return (
     <Card
       title="Calendario ferie e permessi"
-      subtitle={`Tocca un giorno per richiedere un'assenza · preavviso minimo ${NOTICE_DAYS} giorni · max ${max} assenti al giorno nel reparto`}
+      subtitle={`Tocca un giorno per richiedere un'assenza · preavviso minimo ${NOTICE_HOURS} ore dall'inizio del turno · max ${max} assenti al giorno nel reparto`}
     >
       <div data-testid="leave-calendar">
         <div className="mb-3 flex items-center justify-between gap-2">
@@ -89,7 +96,7 @@ export function LeaveCalendar({ employee }: { employee: Employee }) {
             const past = day < today;
             const load = loadOf(day);
             const own = ownOn(day)[0];
-            const tooSoon = !past && day < firstAllowed;
+            const tooSoon = !past && tooSoonFor(day);
             return (
               <button
                 key={day}
@@ -135,7 +142,7 @@ export function LeaveCalendar({ employee }: { employee: Employee }) {
             <li key={l} className="flex items-center gap-1"><span aria-hidden className={cx('h-1.5 w-1.5 rounded-full', LOAD_STYLE[l].dot)} />{LOAD_STYLE[l].label}</li>
           ))}
           <li className="flex items-center gap-1"><span aria-hidden className="h-2.5 w-2.5 rounded-full bg-amber-400" />/<span aria-hidden className="h-2.5 w-2.5 rounded-full bg-emerald-500" /> tua richiesta</li>
-          <li className="flex items-center gap-1"><span aria-hidden className="h-2.5 w-3 rounded-sm bg-[repeating-linear-gradient(135deg,transparent_0_3px,rgb(148_163_184/0.5)_3px_4px)] ring-1 ring-slate-300" /> preavviso insufficiente</li>
+          <li className="flex items-center gap-1"><span aria-hidden className="h-2.5 w-3 rounded-sm bg-[repeating-linear-gradient(135deg,transparent_0_3px,rgb(148_163_184/0.5)_3px_4px)] ring-1 ring-slate-300" /> meno di {NOTICE_HOURS} ore al turno</li>
         </ul>
 
         {selected ? (
@@ -149,7 +156,7 @@ export function LeaveCalendar({ employee }: { employee: Employee }) {
             total={snap?.total ?? 0}
             absentOn={absentOn}
             ownActiveOn={ownActiveOn}
-            firstAllowed={firstAllowed}
+            now={now}
             onClose={() => setSelected(null)}
           />
         ) : (
@@ -171,7 +178,7 @@ function DayPanel({
   total,
   absentOn,
   ownActiveOn,
-  firstAllowed,
+  now,
   onClose,
 }: {
   employee: Employee;
@@ -182,7 +189,7 @@ function DayPanel({
   total: number;
   absentOn: (d: string) => number;
   ownActiveOn: (d: string) => boolean;
-  firstAllowed: string;
+  now: Date;
   onClose: () => void;
 }) {
   const submitLeave = useApp((s) => s.submitLeave);
@@ -198,7 +205,9 @@ function DayPanel({
   const shift = planCode ? SHIFTS[planCode] : undefined;
 
   // anteprima delle regole automatiche (il server decide comunque)
-  const noticeKo = !NOTICE_EXEMPT.includes(type) && day < firstAllowed;
+  const start = absenceStart(day, planCode);
+  const notice = checkNotice(type, start, now);
+  const noticeKo = !notice.allowed;
   const fullDays = days.filter((d) => absentOn(d) - (ownActiveOn(d) ? 1 : 0) + 1 > max);
   const balanceKo = balanceKey !== undefined && employee.balances[balanceKey] < hours;
 
@@ -269,12 +278,13 @@ function DayPanel({
           <div className="space-y-1.5 sm:col-span-2" data-testid="rule-warning" role="status">
             {noticeKo && (
               <p className="rounded-xl bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:bg-amber-900/30 dark:text-amber-200">
-                <strong>Preavviso insufficiente.</strong> {type} va chiesto almeno {NOTICE_DAYS} giorni prima: il primo giorno richiedibile è {formatDate(firstAllowed)}. La richiesta verrà rifiutata in automatico.
+                <strong>Preavviso insufficiente.</strong> {type} va chiesto almeno {NOTICE_HOURS} ore prima dell'inizio del turno ({formatDateTime(start.toISOString())}):
+                mancano {Math.max(0, Math.floor(notice.hoursLeft))} ore, il termine era {formatDateTime(notice.deadline.toISOString())}. La richiesta verrà rifiutata in automatico.
               </p>
             )}
             {!noticeKo && fullDays.length > 0 && (
               <p className="rounded-xl bg-rose-50 px-3 py-2 text-sm text-rose-900 dark:bg-rose-900/30 dark:text-rose-200">
-                <strong>Reparto al completo</strong> il {fullDays.map(shortDay).join(', ')}: con te si supererebbe il {ABSENCE_THRESHOLD}% degli operatori (max {max}). La richiesta verrà rifiutata in automatico.
+                <strong>Reparto al completo</strong> il {fullDays.map(shortDay).join(', ')}: con te si supererebbe il massimo di {max} {max === 1 ? 'assente' : 'assenti'} al giorno. La richiesta verrà rifiutata in automatico.
               </p>
             )}
             {balanceKo && balanceKey && (
@@ -287,6 +297,7 @@ function DayPanel({
 
         <div className="flex flex-wrap items-center justify-between gap-2 sm:col-span-2">
           <p className="text-xs text-slate-500">
+            {!noticeKo && <>Richiedibile fino al {formatDateTime(notice.deadline.toISOString())} · </>}
             {days.length} {days.length === 1 ? 'giorno' : 'giorni'} · {hours}h
             {balanceKey && <> · saldo {employee.balances[balanceKey]}h</>}
           </p>

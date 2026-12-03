@@ -10,7 +10,7 @@ import type { Snapshot } from '../src/domain/api';
 import { canAccessDepartment, type SessionUser } from '../src/domain/permissions';
 import { departmentAbsenteeism, departmentCalendar } from '../src/domain/rules';
 import { addDays, addMonths } from '../src/lib/dates';
-import type { DepartmentId, Employee } from '../src/domain/types';
+import type { AppNotification, DepartmentId, Employee } from '../src/domain/types';
 import { repo, type AppData, type Db, type UserRecord } from './db';
 
 export const SESSION_COOKIE = 'wsp_session';
@@ -175,7 +175,7 @@ export function createInitialAdmin(db: Db, username: string, password: string, n
  * HR tutto · Caporeparto solo il proprio reparto · Dipendente solo i propri dati.
  * Le statistiche di assenteismo sono calcolate sui dati completi (senza esporre i singoli).
  */
-export function scopeSnapshot(data: AppData, version: number, user: SessionUser, today: string): Snapshot {
+export function scopeSnapshot(data: AppData, version: number, user: SessionUser, today: string, notifications: AppNotification[] = []): Snapshot {
   const absenteeism = Object.fromEntries(
     data.departments.map((d) => [d.id, departmentAbsenteeism(d, data.employees, data.requests, today)]),
   ) as Snapshot['stats']['absenteeism'];
@@ -186,7 +186,7 @@ export function scopeSnapshot(data: AppData, version: number, user: SessionUser,
     data.departments.map((d) => [d.id, departmentCalendar(d.id, data.employees, data.requests, from, to, today)]),
   ) as Snapshot['stats']['calendar'];
 
-  if (user.role === 'HR') return { version, ...data, stats: { absenteeism, calendar } };
+  if (user.role === 'HR') return { version, ...data, notifications, stats: { absenteeism, calendar } };
 
   const visible = (e: Employee) =>
     user.role === 'DIPENDENTE' ? e.id === user.employeeId : canAccessDepartment(user, e.department);
@@ -208,6 +208,7 @@ export function scopeSnapshot(data: AppData, version: number, user: SessionUser,
     shifts: pick(data.shifts, (k) => k),
     overtimeDecisions: pick(data.overtimeDecisions, byEmployeeKey),
     scans: data.scans.filter((s) => ids.has(s.employeeId)),
+    notifications,
     stats: {
       absenteeism: Object.fromEntries(Object.entries(absenteeism).filter(([d]) => deptIds.has(d as DepartmentId))) as Snapshot['stats']['absenteeism'],
       calendar: Object.fromEntries(Object.entries(calendar).filter(([d]) => deptIds.has(d as DepartmentId))) as Snapshot['stats']['calendar'],

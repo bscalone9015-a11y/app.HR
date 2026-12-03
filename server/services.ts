@@ -4,9 +4,19 @@
 // perimetro, gira in una transazione SQLite e riusa le regole pure di src/domain.
 // ---------------------------------------------------------------------------
 import { randomUUID } from 'node:crypto';
-import { BALANCE_FOR_LEAVE, SHIFTS } from '../src/domain/constants';
+import { BALANCE_FOR_LEAVE, REMINDER_MINUTES, SHIFTS } from '../src/domain/constants';
 import { can, canAccessDepartment, canActOnEmployee, type Capability, type SessionUser } from '../src/domain/permissions';
-import { checkAbsenceThreshold, checkNotice, detectOvertime, isWeekday, leaveHours } from '../src/domain/rules';
+import {
+  absenceStart,
+  checkAbsenceThreshold,
+  checkNotice,
+  detectOvertime,
+  dueShiftReminder,
+  isWeekday,
+  leaveHours,
+  nextShiftReminder,
+  type ShiftReminder,
+} from '../src/domain/rules';
 import type {
   ChangePasswordInput,
   CreateUserInput,
@@ -20,8 +30,8 @@ import type {
   UpdateUserInput,
   UserAccount,
 } from '../src/domain/api';
-import type { AttendanceRecord, DepartmentId, Employee, Justification, LeaveRequest, OvertimeDecision, ScanEvent, WeekPlan } from '../src/domain/types';
-import { nowHHMM, rangesOverlap, toISODate, uid } from '../src/lib/dates';
+import type { AttendanceRecord, DepartmentId, Employee, Justification, LeaveRequest, NotificationKind, OvertimeDecision, ScanEvent, WeekPlan } from '../src/domain/types';
+import { formatDate, nowHHMM, rangesOverlap, toISODate, uid, weekDayOf } from '../src/lib/dates';
 import { hashPassword, verifyPassword } from './auth';
 import { repo, transaction, type Db, type UserRecord } from './db';
 
@@ -42,6 +52,10 @@ export interface ServiceResult<T = unknown> {
   notice: Notice;
   result?: T;
 }
+
+const reminderTitle = (_r: ShiftReminder) => `Il tuo turno inizia tra ${REMINDER_MINUTES} minuti`;
+const reminderMessage = (station: string, r: ShiftReminder) =>
+  `${SHIFTS[r.code].label} ${SHIFTS[r.code].start}–${SHIFTS[r.code].end}, ${formatDate(r.date)} · postazione ${station}. Ricorda il doppio check: tornello e totem.`;
 
 const notFound = (what: string) => new AppError(404, `${what} non trovato`);
 const forbidden = (detail = 'Il tuo profilo non è abilitato a questa funzione.') => new AppError(403, 'Operazione non consentita', detail);
@@ -78,6 +92,10 @@ export function createServices(db: Db, clock: Clock) {
   const requireCap = (actor: SessionUser, cap: Capability) => {
     if (!can(actor, cap)) throw forbidden();
   };
+  /** Notifica al lavoratore (centro notifiche dell'app) */
+  const notify = (employeeId: string, kind: NotificationKind, title: string, message: string, dedupeKey?: string) =>
+    repo.insertNotification(db, { id: uid('ntf'), employeeId, kind, title, message, createdAt: nowIso() }, dedupeKey);
+
   const requireEmployee = (actor: SessionUser, e: Employee) => {
     if (!canActOnEmployee(actor, e)) throw forbidden('Il lavoratore non rientra nel tuo perimetro.');
   };
@@ -102,8 +120,9 @@ export function createServices(db: Db, clock: Clock) {
           throw new AppError(422, 'Saldo insufficiente', `Richieste ${hours}h di ${input.type}, disponibili ${employee.balances[balanceKey]}h.`);
 
         // Regole automatiche, sui dati committati e dentro la stessa transazione:
-        // 1) preavviso minimo di 2 giorni  2) massimo 10% degli operatori assenti in ogni giorno del periodo
-        const notice = checkNotice(input.type, input.startDate, today());
+        // 1) preavviso di 48 ore dall'inizio del turno  2) massimo 10% degli operatori assenti in ogni giorno del periodo
+        const start = absenceStart(input.startDate, repo.shifts(db)[employee.id]?.[weekDayOf(input.startDate)]);
+        const notice = checkNotice(input.type, start, clock());
         const threshold = notice.allowed
           ? checkAbsenceThreshold(employee, dept, repo.employees(db), repo.requests(db), input.startDate, input.endDate, today())
           : undefined;
@@ -126,6 +145,7 @@ export function createServices(db: Db, clock: Clock) {
           hours: 0, // nessuna ora in busta paga finché non approvata
         };
         repo.insertRequest(db, request);
+        if (!accepted && reason) notify(employee.id, 'rifiuto', `${input.type} ${status === 'Rifiutato (Auto preavviso)' ? 'rifiutato: preavviso' : 'rifiutato: soglia 10%'}`, reason);
         repo.audit(db, accepted ? 'leave.submitted' : 'leave.auto_rejected', { id: request.id, employeeId: employee.id, status, day: threshold?.day }, now, actor.id);
         return {
           result: request,
@@ -145,7 +165,10 @@ export function createServices(db: Db, clock: Clock) {
         if (req.status !== 'In attesa') throw new AppError(409, 'Richiesta già decisa', `Stato attuale: ${req.status}.`);
         const now = nowIso();
         if (input.decision === 'Rifiutato') {
-          repo.decideRequest(db, id, 'Rifiutato', now, 0, input.reason?.trim() || `Rifiutata da ${actor.displayName}`);
+          const why = input.reason?.trim() || `Rifiutata da ${actor.displayName}`;
+          repo.decideRequest(db, id, 'Rifiutato', now, 0, why);
+          const period = req.startDate === req.endDate ? formatDate(req.startDate) : `${formatDate(req.startDate)} → ${formatDate(req.endDate)}`;
+          notify(req.employeeId, 'rifiuto', `${req.type} rifiutato dal caporeparto`, `${period}. Motivo: ${why}`);
           repo.audit(db, 'leave.rejected', { id }, now, actor.id);
           return { result: repo.request(db, id), notice: { kind: 'info', title: 'Richiesta rifiutata' } };
         }
@@ -214,6 +237,8 @@ export function createServices(db: Db, clock: Clock) {
           });
         }
         repo.decideJustification(db, id, decision, now);
+        if (decision === 'Rifiutato')
+          notify(j.employeeId, 'rifiuto', 'Giustificativa rifiutata', `${j.anomaly} del ${formatDate(j.date)}: la timbratura non è stata sanata. Contatta il caporeparto.`);
         repo.audit(db, `justification.${decision === 'Approvato' ? 'approved' : 'rejected'}`, { id }, now, actor.id);
         return {
           result: repo.justification(db, id),
@@ -328,6 +353,8 @@ export function createServices(db: Db, clock: Clock) {
         const delta = decision === 'Approvato' ? entry.extraHours : prevStatus === 'Approvato' ? -(prev?.hours ?? entry.extraHours) : 0;
         repo.upsertEmployee(db, { ...employee, overtimeHours: Math.max(0, employee.overtimeHours + delta) });
         repo.setOvertimeDecision(db, key, decision, decision === 'Approvato' ? entry.extraHours : 0, nowIso());
+        if (decision === 'Rifiutato')
+          notify(entry.employeeId, 'rifiuto', 'Straordinario non approvato', `${formatDate(entry.date)}: ${entry.extraHours}h oltre il turno non saranno pagate.`);
         repo.audit(db, `overtime.${decision === 'Approvato' ? 'approved' : 'rejected'}`, { key, delta }, nowIso(), actor.id);
         return {
           result: { key, status: decision },
@@ -336,6 +363,48 @@ export function createServices(db: Db, clock: Clock) {
               ? { kind: 'success', title: 'Straordinario approvato', message: `+${entry.extraHours}h pagabili in busta paga.` }
               : { kind: 'info', title: 'Straordinario rifiutato', message: delta < 0 ? `Stornate ${-delta}h.` : undefined },
         };
+      });
+    },
+
+    // ------------------------------------------------------------------ notifiche
+    markNotificationsRead(actor: SessionUser): ServiceResult {
+      return transaction(db, () => {
+        if (!actor.employeeId) throw forbidden('Le notifiche sono riservate ai lavoratori.');
+        repo.markNotificationsRead(db, actor.employeeId, nowIso());
+        return { notice: { kind: 'info', title: 'Notifiche lette' } };
+      });
+    },
+
+    /**
+     * Promemoria turno: per ogni lavoratore il cui turno di oggi (lun–ven) inizia entro 10 minuti
+     * crea una notifica, una sola volta per turno. Restituisce quante notifiche ha creato.
+     */
+    runShiftReminders(): number {
+      return transaction(db, () => {
+        const now = clock();
+        const day = toISODate(now);
+        const shifts = repo.shifts(db);
+        const requests = repo.requests(db);
+        let created = 0;
+        for (const e of repo.employees(db)) {
+          const r = dueShiftReminder(e, shifts[e.id], requests, now, day);
+          if (r && notify(e.id, 'turno', reminderTitle(r), reminderMessage(e.station, r), `turno|${e.id}|${r.date}`)) created++;
+        }
+        if (created) repo.audit(db, 'notify.shift_reminders', { created, day }, nowIso());
+        return created;
+      });
+    },
+
+    /** Solo demo: invia subito al lavoratore il promemoria del suo prossimo turno */
+    sendTestReminder(actor: SessionUser): ServiceResult {
+      return transaction(db, () => {
+        if (!actor.employeeId) throw forbidden('Le notifiche sono riservate ai lavoratori.');
+        const e = getEmployee(actor.employeeId);
+        const now = clock();
+        const r = nextShiftReminder(e, repo.shifts(db)[e.id], repo.requests(db), now, toISODate(now));
+        if (!r) throw new AppError(404, 'Nessun turno in programma', 'Non ci sono turni lavorativi da lunedì a venerdì nelle prossime due settimane.');
+        notify(e.id, 'turno', `${reminderTitle(r)} (prova)`, reminderMessage(e.station, r));
+        return { notice: { kind: 'info', title: 'Promemoria di prova inviato' } };
       });
     },
 

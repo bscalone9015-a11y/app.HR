@@ -35,6 +35,7 @@ import {
   changePasswordSchema,
   createUserSchema,
   decisionSchema,
+  emptySchema,
   employeeSchema,
   firstIssue,
   hrFilterSchema,
@@ -57,22 +58,39 @@ export interface AppOptions {
   staticDir?: string;
   /** Limite tentativi di login (iniettabile nei test) */
   limiter?: LoginLimiter;
+  /** Ogni quanti ms controllare i promemoria turno (0 = disattivato, es. nei test) */
+  reminderIntervalMs?: number;
 }
 
 const PUBLIC_API = new Set(['/api/health', '/api/auth/config', '/api/auth/login']);
 
-export function createApp({ db, clock = () => new Date(), demo = false, staticDir, limiter = new LoginLimiter() }: AppOptions) {
+export function createApp({ db, clock = () => new Date(), demo = false, staticDir, limiter = new LoginLimiter(), reminderIntervalMs = 0 }: AppOptions) {
   const services = createServices(db, clock);
   const app = express();
   let version = 1;
   const clients = new Set<Response>();
 
   const today = () => toISODate(clock());
-  const snapshotFor = (user: SessionUser): Snapshot => scopeSnapshot(loadState(db), version, user, today());
+  const snapshotFor = (user: SessionUser): Snapshot =>
+    scopeSnapshot(loadState(db), version, user, today(), user.employeeId ? repo.notificationsFor(db, user.employeeId) : []);
   const broadcast = () => {
     for (const res of clients) res.write(`event: change\ndata: ${JSON.stringify({ version })}\n\n`);
   };
   const actorOf = (res: Response) => res.locals.user as SessionUser;
+
+  /** Promemoria turno: se ne crea qualcuno, i client si aggiornano e lo mostrano */
+  const runReminders = () => {
+    try {
+      if (services.runShiftReminders() > 0) {
+        version++;
+        broadcast();
+      }
+    } catch (err) {
+      console.error('[promemoria]', err);
+    }
+  };
+  if (reminderIntervalMs > 0) setInterval(runReminders, reminderIntervalMs).unref();
+  app.locals.runReminders = runReminders;
 
   app.disable('x-powered-by');
   app.set('trust proxy', 'loopback');
@@ -227,6 +245,13 @@ export function createApp({ db, clock = () => new Date(), demo = false, staticDi
   app.put('/api/employees/:id', mutation(employeeSchema, (b, a, req) => services.upsertEmployee(a, { ...b, id: param(req, 'id') })));
   app.put('/api/shifts', mutation(shiftSchema, (b, a) => services.setShift(a, b)));
   app.post('/api/overtime/:key/decision', mutation(decisionSchema, (b, a, req) => services.decideOvertime(a, param(req, 'key'), b.decision)));
+
+  // ---------------------------------------------------------------- notifiche del lavoratore
+  app.post('/api/notifications/read', mutation(emptySchema, (_b, a) => services.markNotificationsRead(a)));
+  app.post('/api/notifications/test-reminder', (_req, _res, next) => {
+    if (!demo) throw new AppError(403, 'Funzione demo', 'Disponibile solo in modalità demo.');
+    next();
+  }, mutation(emptySchema, (_b, a) => services.sendTestReminder(a)));
 
   // ---------------------------------------------------------------- account (HR)
   app.get('/api/users', (_req, res) => {

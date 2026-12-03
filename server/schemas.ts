@@ -112,3 +112,6 @@ export const firstIssue = (err: z.ZodError): string => {
   const i = err.issues[0];
   return i ? `${i.path.join('.') || 'richiesta'}: ${i.message}` : 'Richiesta non valida';
 };
+
+/** Corpo vuoto (azioni senza parametri) */
+export const emptySchema = z.object({}).strict();
