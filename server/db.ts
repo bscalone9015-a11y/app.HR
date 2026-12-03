@@ -204,6 +204,11 @@ export const MIGRATIONS: string[] = [
   ALTER TABLE employees ADD COLUMN email TEXT;
   ALTER TABLE employees ADD COLUMN onboarded_at TEXT;
   `,
+  // v6 — mansione rinominata; la postazione la assegna il QR del totem macchina
+  `
+  UPDATE employees SET role = 'Operatore Pressa Taglio' WHERE role = 'Addetto Taglio';
+  UPDATE departments SET roles = REPLACE(roles, '"Addetto Taglio"', '"Operatore Pressa Taglio"');
+  `,
 ];
 
 export interface UserRecord {

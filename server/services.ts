@@ -348,7 +348,11 @@ export function createServices(db: Db, clock: Clock) {
           token: input.token,
         };
         repo.insertScan(db, scan);
-        if (input.target === 'TOTEM' && employee.status === 'In Servizio') repo.upsertEmployee(db, { ...employee, status: 'In Turno' });
+        // il QR del totem assegna la macchina: la postazione del listone segue l'ultima scansione
+        if (input.target === 'TOTEM' && next.totemStation) {
+          const status = employee.status === 'In Servizio' ? 'In Turno' : employee.status;
+          if (status !== employee.status || next.totemStation !== employee.station) repo.upsertEmployee(db, { ...employee, status, station: next.totemStation });
+        }
         repo.audit(db, 'scan.registered', { employeeId: employee.id, target: input.target }, scan.at, actor.id);
         return { result: next, notice };
       });
@@ -459,12 +463,12 @@ export function createServices(db: Db, clock: Clock) {
           if (!dept) throw notFound('Reparto');
           // mansione e postazione tra quelle del reparto (o quelle già assegnate)
           if (!dept.roles.includes(p.role) && p.role !== e.role) throw new AppError(400, 'Mansione non valida', `Scegli una mansione del reparto ${dept.id}.`);
-          if (!dept.stations.includes(p.station) && p.station !== e.station) throw new AppError(400, 'Postazione non valida', `Scegli una postazione del reparto ${dept.id}.`);
-          const next: Employee = { ...e, name: displayName, department: p.department, role: p.role, station: p.station, certs: p.certs, phone: input.phone, email: input.email, onboardedAt: now };
+          // la postazione non si dichiara: la assegna il QR del totem (cambiando reparto si azzera)
+          const station = p.department === e.department ? e.station : '';
+          const next: Employee = { ...e, name: displayName, department: p.department, role: p.role, station, certs: p.certs, phone: input.phone, email: input.email, onboardedAt: now };
           if (next.name !== e.name) changes.push(`nome ${next.name}`);
           if (next.department !== e.department) changes.push(`reparto ${e.department} → ${next.department}`);
           if (next.role !== e.role) changes.push(`mansione ${next.role}`);
-          if (next.station !== e.station) changes.push(`postazione ${next.station}`);
           writeEmployee(next, e);
           repo.audit(db, 'onboarding.employee', { id: e.id, changes }, now, actor.id);
         }
@@ -479,7 +483,7 @@ export function createServices(db: Db, clock: Clock) {
               name: op.name,
               department: dept.id,
               role: op.role,
-              station: op.station,
+              station: '',
               certs: [],
               status: 'In Servizio',
               ...PAYROLL_DEFAULTS,
@@ -526,9 +530,9 @@ export function createServices(db: Db, clock: Clock) {
           const existing = input.employeeId ? getEmployee(input.employeeId) : undefined;
           if (existing && repo.users(db).some((u) => u.employeeId === existing.id)) throw new AppError(409, 'Account già presente', `${existing.name} ha già un accesso.`);
           const role = input.jobRole ?? '';
-          const station = input.station ?? '';
+          // postazione assegnata dal QR del totem al primo check in macchina
+          const station = existing && existing.department === dept.id ? existing.station : '';
           if (!dept.roles.includes(role) && role !== existing?.role) throw new AppError(400, 'Mansione non valida', `Scegli una mansione del reparto ${dept.id}.`);
-          if (!dept.stations.includes(station) && station !== existing?.station) throw new AppError(400, 'Postazione non valida', `Scegli una postazione del reparto ${dept.id}.`);
           const code = existing?.code ?? nextEmployeeCode();
           const employee: Employee = existing
             ? { ...existing, name: displayName, department: dept.id, role, station, phone: input.phone, email: input.email }

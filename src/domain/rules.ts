@@ -382,3 +382,49 @@ export const computeHrKpis = (employees: Employee[], filter: DepartmentId | 'ALL
     rows,
   };
 };
+
+// ---------------------------------------------------------------------------
+// Postazioni live: la macchina su cui lavora ciascuno la decide il QR del totem
+// ---------------------------------------------------------------------------
+export interface LiveStation {
+  station: string;
+  /** Ora del check al totem (HH:mm) */
+  since: string;
+}
+
+/** Macchina su cui il lavoratore è ora: check al totem oggi e nessuna uscita dal tornello */
+export const liveStationOf = (employeeId: string, attendance: Record<string, AttendanceRecord>, today: string): LiveStation | undefined => {
+  const r = attendance[`${employeeId}|${today}`];
+  return r?.totemIn && r.totemStation && !r.turnstileOut ? { station: r.totemStation, since: r.totemIn } : undefined;
+};
+
+export interface MachineSlot {
+  station: string;
+  operators: { employee: Employee; since: string }[];
+}
+
+/**
+ * Quadro macchine del reparto: per ogni postazione gli operatori che ci lavorano adesso
+ * (più quelle non censite ma usate oggi), e chi è entrato dal tornello senza check al totem.
+ */
+export const machineBoard = (
+  stations: string[],
+  employees: Employee[],
+  attendance: Record<string, AttendanceRecord>,
+  today: string,
+): { machines: MachineSlot[]; noTotem: Employee[] } => {
+  const slots = new Map<string, MachineSlot>(stations.map((s) => [s, { station: s, operators: [] }]));
+  const noTotem: Employee[] = [];
+  for (const e of employees) {
+    const live = liveStationOf(e.id, attendance, today);
+    if (live) {
+      if (!slots.has(live.station)) slots.set(live.station, { station: live.station, operators: [] });
+      slots.get(live.station)?.operators.push({ employee: e, since: live.since });
+      continue;
+    }
+    const r = attendance[`${e.id}|${today}`];
+    if (r?.turnstileIn && !r.turnstileOut) noTotem.push(e);
+  }
+  for (const s of slots.values()) s.operators.sort((a, b) => a.since.localeCompare(b.since));
+  return { machines: [...slots.values()], noTotem };
+};

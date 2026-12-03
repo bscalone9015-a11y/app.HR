@@ -8,6 +8,7 @@ import type { DepartmentId } from '../../domain/types';
 import { useApp } from '../../store/appStore';
 import { AbsenceCalendar } from './AbsenceCalendar';
 import { AnalyticsPanel } from './AnalyticsPanel';
+import { MachinesLive } from './MachinesLive';
 import { ApprovalsPanel } from './ApprovalsPanel';
 import { DoubleCheckPanel } from './DoubleCheckPanel';
 import { HrPayrollPanel } from './HrPayrollPanel';
@@ -21,6 +22,7 @@ import { UsersPanel } from './UsersPanel';
 const TABS = [
   { id: 'approvals', label: 'Permessi & Giustificative', cap: 'leave.decide' },
   { id: 'calendar', label: 'Calendario assenze', cap: 'absences.view' },
+  { id: 'machines', label: 'Macchine live', cap: 'attendance.view' },
   { id: 'roster', label: 'Listone Reparto', cap: 'roster.manage' },
   { id: 'overtime', label: 'Straordinari', cap: 'overtime.decide' },
   { id: 'checks', label: 'Doppio Check', cap: 'attendance.view' },
@@ -107,6 +109,7 @@ export function ManagerView({ user }: { user: SessionUser }) {
 
       {active === 'approvals' && <ApprovalsPanel deptId={deptId} />}
       {active === 'calendar' && <AbsenceCalendar deptId={deptId} />}
+      {active === 'machines' && <MachinesLive department={department} />}
       {active === 'roster' && <RosterPanel department={department} user={user} />}
       {active === 'overtime' && <OvertimePanel deptId={deptId} />}
       {active === 'checks' && <DoubleCheckPanel deptId={deptId} />}

@@ -166,7 +166,7 @@ richiedono la sessione.
   mai i nomi dei colleghi) e il massimo consentito; selezionando un giorno vede turno e disponibilità e
   solo allora può inviare la richiesta, con un avviso se verrà rifiutata in automatico.
 - **Domande guidate**: questionario e creazione degli accessi mostrano una domanda alla volta (nome, cognome,
-  cellulare con prefisso +39 già impostato, e-mail, reparto, mansione, postazione…); le risposte a scelta
+  cellulare con prefisso +39 già impostato, e-mail, reparto, mansione, abilitazioni); le risposte a scelta
   passano da sole alla domanda successiva e alla fine c'è il riepilogo.
 - **Questionario iniziale**: al primo accesso di ogni account (dopo l'installazione) l'app chiede, prima di tutto il resto:
   - a tutti: **telefono ed e-mail**, validati e salvati sull'account e nel listone;
@@ -179,6 +179,12 @@ richiedono la sessione.
   normalizzato, es. `0039 333 123.4567` → `+393331234567`). Per un dipendente il reparto scelto aggiorna subito il
   listone: nuovo lavoratore con la prima matricola libera (che diventa anche il nome utente), oppure lavoratore già
   censito senza accesso, spostato nel reparto scelto.
+- **Postazioni dal QR del totem**: la postazione non si dichiara né nel questionario né alla creazione dell'accesso.
+  La assegna la scansione del QR al totem macchina (2° check): l'ultima scansione aggiorna la postazione del listone.
+- **Macchine live** (caporeparto e HR): per ogni macchina del reparto gli operatori che ci lavorano adesso (check al
+  totem di oggi e nessuna uscita dal tornello), da quanto tempo, chi è entrato dal tornello ma non è ancora in
+  macchina e gli ultimi cambi macchina. Si aggiorna in tempo reale a ogni scansione; nel listone, sotto ogni nome,
+  compare la macchina su cui l'operatore lavora in quel momento.
 - **Scheda lavoratore**: nel listone caporeparto e HR toccano il nome di un lavoratore per aprirne la scheda: dati
   personali (nome, cognome, cellulare, e-mail, con pulsanti Chiama / WhatsApp / Scrivi) e dati di lavoro. Nome e
   contatti modificati si riflettono anche sull'account del lavoratore.
@@ -212,6 +218,7 @@ richiedono la sessione.
 | Questionario | Primo accesso con qualsiasi account → contatti, poi dati del listone (dipendente) o verifica listone e aggiunta operatori (`capo.presse`) |
 | Nuovo dipendente | `hr.admin` › Utenti & Accessi › Nuovo accesso → Dipendente → domande → compare nel listone del reparto scelto |
 | Scheda lavoratore | `capo.presse` › Listone Reparto → tocca un nome → modifica cellulare o e-mail |
+| Macchine live | `capo.presse` › Macchine live; in un'altra finestra `hr.admin` › Timbrature QR → Totem Macchina → Simula scansione: l'operatore passa sotto la nuova macchina |
 | Calendario assenze | `capo.presse` › Calendario assenze → frecce ‹ › o swipe per scorrere i giorni; tra 5 e 7 giorni lavorativi ci sono 2 assenti su 2 |
 | Notifiche | Dopo un rifiuto la campanella mostra il contatore; aprendola si vede il prossimo promemoria turno e il pulsante «Prova promemoria turno» |
 | Rifiuto live | Due finestre: `emp-89421` invia Ferie, `capo.presse` › Permessi → Rifiuta → al dipendente arriva subito la notifica |

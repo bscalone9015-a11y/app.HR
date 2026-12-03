@@ -5,14 +5,15 @@ import { can, type SessionUser } from '../../domain/permissions';
 import { useApp, type EmployeeInput } from '../../store/appStore';
 import { Badge, Button, cx, Field, inputCls, Modal } from '../../components/ui/primitives';
 import { EMAIL_ERROR, isValidEmail, isValidPhone, joinName, PHONE_ERROR, PHONE_PREFIXES, splitName, splitPhone } from '../../domain/contacts';
-import { formatDateTime } from '../../lib/dates';
+import { formatDateTime, todayISO } from '../../lib/dates';
+import { liveStationOf } from '../../domain/rules';
 
 const blank = (dept: Department, nextCode: string): EmployeeInput => ({
   code: nextCode,
   name: '',
   department: dept.id,
   role: dept.roles[0] ?? '',
-  station: dept.stations[0] ?? '',
+  station: '',
   certs: [],
   status: 'In Servizio',
   monthlyHours: 168,
@@ -35,6 +36,7 @@ export function WorkerModal({ open, onClose, department, editing, user }: {
   const upsert = useApp((s) => s.upsertEmployee);
   const employees = useApp((s) => s.employees);
   const departments = useApp((s) => s.departments);
+  const attendance = useApp((s) => s.attendance);
   const [form, setForm] = useState<EmployeeInput>(() => blank(department, ''));
   // dati personali: nome e cognome separati, cellulare con prefisso
   const [firstName, setFirstName] = useState('');
@@ -66,6 +68,7 @@ export function WorkerModal({ open, onClose, department, editing, user }: {
   const emailOk = !email.trim() || isValidEmail(email);
   const nameOk = firstName.trim() !== '' && lastName.trim() !== '';
 
+  const live = editing ? liveStationOf(editing.id, attendance, todayISO()) : undefined;
   const dept = departments.find((d) => d.id === form.department) ?? department;
   const set = <K extends keyof EmployeeInput>(k: K, v: EmployeeInput[K]) => setForm((f) => ({ ...f, [k]: v }));
   const toggleCert = (c: string) => set('certs', form.certs.includes(c) ? form.certs.filter((x) => x !== c) : [...form.certs, c]);
@@ -128,7 +131,7 @@ export function WorkerModal({ open, onClose, department, editing, user }: {
           {(id) => (
             <select id={id} className={inputCls} disabled={!anyDepartment} value={form.department} onChange={(e) => {
               const d = departments.find((x) => x.id === e.target.value);
-              setForm((f) => ({ ...f, department: e.target.value as DepartmentId, role: d?.roles[0] ?? f.role, station: d?.stations[0] ?? f.station }));
+              setForm((f) => ({ ...f, department: e.target.value as DepartmentId, role: d?.roles[0] ?? f.role, station: '' }));
             }}>
               {(anyDepartment ? DEPARTMENT_IDS : [department.id]).map((d) => <option key={d}>{d}</option>)}
             </select>
@@ -149,12 +152,17 @@ export function WorkerModal({ open, onClose, department, editing, user }: {
             </>
           )}
         </Field>
-        <Field label="Postazione / Totem">
+        <Field label="Macchina" hint="Assegnata dalla scansione del QR al totem">
           {(id) => (
-            <>
-              <input id={id} list="stations-list" className={`${inputCls} font-mono`} value={form.station} onChange={(e) => set('station', e.target.value.toUpperCase())} />
-              <datalist id="stations-list">{dept.stations.map((r) => <option key={r} value={r} />)}</datalist>
-            </>
+            <p id={id} className="rounded-lg bg-slate-100 px-3 py-2 text-sm dark:bg-slate-800" data-testid="worker-machine">
+              {live ? (
+                <span className="text-emerald-700 dark:text-emerald-400">● in macchina <span className="font-mono">{live.station}</span> dalle {live.since}</span>
+              ) : form.station ? (
+                <span>ultima: <span className="font-mono">{form.station}</span></span>
+              ) : (
+                <span className="text-slate-500">nessun QR al totem</span>
+              )}
+            </p>
           )}
         </Field>
         {payrollEditable && (

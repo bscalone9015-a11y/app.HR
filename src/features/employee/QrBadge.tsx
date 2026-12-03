@@ -22,12 +22,12 @@ export function QrBadge({ employee, department, canSimulate = false }: { employe
   const record = useApp((s) => s.attendance[`${employee.id}|${todayISO()}`]);
   const scans = useApp((s) => s.scans);
   const [target, setTarget] = useState<ScanTarget>('TORNELLO');
-  const [station, setStation] = useState(employee.station);
+  const [station, setStation] = useState(employee.station || department.stations[0] || '');
   const [token, setToken] = useState(randomToken);
   const [issuedAt, setIssuedAt] = useState(() => Date.now());
   const [now, setNow] = useState(() => Date.now());
 
-  useEffect(() => setStation(employee.station), [employee.id, employee.station]);
+  useEffect(() => setStation(employee.station || department.stations[0] || ''), [employee.id, employee.station, department.stations]);
 
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 1000);
@@ -47,12 +47,12 @@ export function QrBadge({ employee, department, canSimulate = false }: { employe
     () => JSON.stringify({ app: 'WSP', emp: employee.id, code: employee.code, target, station: target === 'TOTEM' ? station : 'TORNELLO-INGRESSO', ts: issuedAt, token }),
     [employee.id, employee.code, target, station, issuedAt, token],
   );
-  const stations = Array.from(new Set([employee.station, ...department.stations]));
+  const stations = Array.from(new Set([employee.station, ...department.stations].filter(Boolean)));
   const myScans = scans.filter((s) => s.employeeId === employee.id).slice(0, 4);
 
   const steps = [
     { label: 'Ingresso tornello', value: record?.turnstileIn },
-    { label: `Totem ${record?.totemStation ?? employee.station}`, value: record?.totemIn },
+    { label: `Totem ${record?.totemStation ?? (employee.station || 'macchina')}`, value: record?.totemIn },
     { label: 'Uscita tornello', value: record?.turnstileOut },
   ];
 

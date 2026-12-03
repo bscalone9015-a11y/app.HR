@@ -27,7 +27,7 @@ export const SEED_DEPARTMENTS: Department[] = [
   {
     id: 'PRESSE HF+TAGLIO',
     lead: 'Marco Bianchi',
-    roles: ['Operatore Pressa HF', 'Addetto Taglio', 'Attrezzista Stampi', 'Capoturno Presse'],
+    roles: ['Operatore Pressa HF', 'Operatore Pressa Taglio', 'Attrezzista Stampi', 'Capoturno Presse'],
     stations: ['PRESSA-HF-01', 'PRESSA-HF-02', 'PRESSA-HF-03', 'PRESSA-HF-04', 'TAGLIO-01', 'TAGLIO-02'],
   },
   {
@@ -66,7 +66,7 @@ type SeedEmp = [code: string, name: string, dept: DepartmentId, role: string, st
 
 const SEED_EMPLOYEES: SeedEmp[] = [
   ['EMP-89421', 'Alessandro Rossi', 'PRESSE HF+TAGLIO', 'Operatore Pressa HF', 'PRESSA-HF-04', ['Antincendio', 'Carrellista']],
-  ['EMP-89422', 'Sara Esposito', 'PRESSE HF+TAGLIO', 'Addetto Taglio', 'TAGLIO-01', ['Primo Soccorso']],
+  ['EMP-89422', 'Sara Esposito', 'PRESSE HF+TAGLIO', 'Operatore Pressa Taglio', 'TAGLIO-01', ['Primo Soccorso']],
   ['EMP-89423', 'Davide Colombo', 'PRESSE HF+TAGLIO', 'Attrezzista Stampi', 'PRESSA-HF-02', ['Carrellista', 'Gruista']],
   ['EMP-89424', 'Chiara Ricci', 'PRESSE HF+TAGLIO', 'Capoturno Presse', 'PRESSA-HF-01', ['Preposto', 'Antincendio']],
   ['EMP-89425', 'Matteo Marino', 'PRESSE HF+TAGLIO', 'Operatore Pressa HF', 'PRESSA-HF-03', []],

@@ -1,7 +1,11 @@
 import type { Department, Employee } from '../../domain/types';
 import { Badge, Card, StatusBadge } from '../../components/ui/primitives';
+import { liveStationOf } from '../../domain/rules';
+import { todayISO } from '../../lib/dates';
+import { useApp } from '../../store/appStore';
 
 export function ProfileCard({ employee, department }: { employee: Employee; department: Department }) {
+  const live = useApp((s) => liveStationOf(employee.id, s.attendance, todayISO()));
   const initials = employee.name
     .split(' ')
     .map((p) => p[0])
@@ -26,7 +30,12 @@ export function ProfileCard({ employee, department }: { employee: Employee; depa
           <dl className="mt-3 grid grid-cols-1 gap-x-4 gap-y-1.5 text-sm sm:grid-cols-2">
             <div><dt className="inline text-slate-500">Reparto: </dt><dd className="inline font-medium">{department.id}</dd></div>
             <div><dt className="inline text-slate-500">Mansione: </dt><dd className="inline font-medium">{employee.role}</dd></div>
-            <div><dt className="inline text-slate-500">Postazione: </dt><dd className="inline font-mono font-medium">{employee.station}</dd></div>
+            <div>
+              <dt className="inline text-slate-500">Macchina: </dt>
+              <dd className="inline font-medium" data-testid="profile-machine">
+                {live ? <span className="text-emerald-700 dark:text-emerald-400">● <span className="font-mono">{live.station}</span> dalle {live.since}</span> : employee.station ? <span className="font-mono">{employee.station}</span> : <span className="text-slate-500">scansiona il QR al totem</span>}
+              </dd>
+            </div>
             <div><dt className="inline text-slate-500">Caporeparto: </dt><dd className="inline font-medium">{department.lead}</dd></div>
             {employee.phone && <div><dt className="inline text-slate-500">Telefono: </dt><dd className="inline font-medium">{employee.phone}</dd></div>}
             {employee.email && <div className="min-w-0 break-all"><dt className="inline text-slate-500">E-mail: </dt><dd className="inline font-medium">{employee.email}</dd></div>}

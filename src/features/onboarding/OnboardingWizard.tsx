@@ -13,12 +13,11 @@ const emptyOperator = (department?: Department): NewOperatorInput => ({
   code: '',
   name: '',
   role: department?.roles[0] ?? '',
-  station: department?.stations[0] ?? '',
 });
 
 /**
  * Questionario del primo accesso, una domanda alla volta: nome, cognome, cellulare, e-mail
- * per tutti; reparto, mansione, postazione e abilitazioni per il dipendente (aggiornano il listone);
+ * per tutti; reparto, mansione e abilitazioni per il dipendente (la postazione la assegna il QR del totem) (aggiornano il listone);
  * verifica del listone e operatori mancanti per il caporeparto.
  */
 export function OnboardingWizard({ user }: { user: SessionUser }) {
@@ -38,7 +37,6 @@ export function OnboardingWizard({ user }: { user: SessionUser }) {
   const [email, setEmail] = useState(user.email ?? me?.email ?? '');
   const [department, setDepartment] = useState<DepartmentId | undefined>(me?.department);
   const [jobRole, setJobRole] = useState(me?.role ?? '');
-  const [station, setStation] = useState(me?.station ?? '');
   const [certs, setCerts] = useState<string[]>(me?.certs ?? []);
   const [rosterAnswer, setRosterAnswer] = useState<'complete' | 'missing' | undefined>();
   const [newOps, setNewOps] = useState<NewOperatorInput[]>([]);
@@ -56,7 +54,7 @@ export function OnboardingWizard({ user }: { user: SessionUser }) {
   /** Mansioni / postazioni proposte: quelle del reparto, più quella attuale se diversa */
   const options = (list: string[] = [], current?: string) => (current && department === me?.department && !list.includes(current) ? [current, ...list] : list);
   const codeTaken = (code: string) => employees.some((e) => e.code === code.trim().toUpperCase());
-  const opsValid = newOps.length > 0 && newOps.every((o) => /^EMP-\d{3,10}$/i.test(o.code.trim()) && !codeTaken(o.code) && o.name.trim().length >= 2 && o.role && o.station) && new Set(newOps.map((o) => o.code.trim().toUpperCase())).size === newOps.length;
+  const opsValid = newOps.length > 0 && newOps.every((o) => /^EMP-\d{3,10}$/i.test(o.code.trim()) && !codeTaken(o.code) && o.name.trim().length >= 2 && o.role) && new Set(newOps.map((o) => o.code.trim().toUpperCase())).size === newOps.length;
 
   const pickDepartment = (id: DepartmentId) => {
     const d = departments.find((x) => x.id === id);
@@ -64,7 +62,6 @@ export function OnboardingWizard({ user }: { user: SessionUser }) {
     // mansione e postazione restano solo se esistono anche nel nuovo reparto
     const keep = id === me?.department;
     setJobRole((r) => (keep || d?.roles.includes(r) ? r : ''));
-    setStation((s) => (keep || d?.stations.includes(s) ? s : ''));
   };
 
   const questions: Question[] = [
@@ -121,16 +118,10 @@ export function OnboardingWizard({ user }: { user: SessionUser }) {
       {
         id: 'jobRole',
         title: 'Qual è la tua mansione?',
+        hint: 'La macchina su cui lavori la registra il totem quando scansioni il tuo QR',
         valid: !!jobRole,
         error: 'Seleziona la tua mansione.',
         render: (advance) => <ChoiceAnswer name="jobRole" value={jobRole} onPick={setJobRole} advance={advance} choices={options(dept?.roles, me?.role).map((r) => ({ value: r, label: r }))} />,
-      },
-      {
-        id: 'station',
-        title: 'In quale postazione lavori?',
-        valid: !!station,
-        error: 'Seleziona la tua postazione.',
-        render: (advance) => <ChoiceAnswer name="station" value={station} onPick={setStation} advance={advance} choices={options(dept?.stations, me?.station).map((s) => ({ value: s, label: s }))} />,
       },
       {
         id: 'certs',
@@ -180,7 +171,7 @@ export function OnboardingWizard({ user }: { user: SessionUser }) {
       questions.push({
         id: 'newOperators',
         title: 'Chi manca nel listone?',
-        hint: 'Per ogni operatore: matricola, nome e cognome, mansione e postazione',
+        hint: 'Per ogni operatore: matricola, nome e cognome e mansione. La macchina la assegna il QR del totem',
         valid: opsValid,
         error: 'Completa matricola (EMP-12345, non già presente) e nome di ogni operatore.',
         render: () => (
@@ -192,11 +183,8 @@ export function OnboardingWizard({ user }: { user: SessionUser }) {
                 <div key={i} className="grid grid-cols-2 gap-2 rounded-xl border border-slate-200 p-2 dark:border-slate-700" data-testid="new-operator">
                   <input aria-label="Matricola" name="op-code" className={cx(inputCls, 'font-mono', taken && 'ring-rose-500')} placeholder="EMP-12345" value={o.code} onChange={(e) => upd({ code: e.target.value.toUpperCase() })} />
                   <input aria-label="Nome e cognome" name="op-name" className={inputCls} placeholder="Nome e cognome" value={o.name} onChange={(e) => upd({ name: e.target.value })} />
-                  <select aria-label="Mansione" className={inputCls} value={o.role} onChange={(e) => upd({ role: e.target.value })}>
+                  <select aria-label="Mansione" className={cx(inputCls, 'col-span-2')} value={o.role} onChange={(e) => upd({ role: e.target.value })}>
                     {(dept?.roles ?? []).map((r) => <option key={r}>{r}</option>)}
-                  </select>
-                  <select aria-label="Postazione" className={inputCls} value={o.station} onChange={(e) => upd({ station: e.target.value })}>
-                    {(dept?.stations ?? []).map((s) => <option key={s}>{s}</option>)}
                   </select>
                   {taken && <p className="col-span-2 text-xs text-rose-600">Matricola già presente nel listone.</p>}
                   {newOps.length > 1 && <button type="button" className="col-span-2 text-left text-xs text-rose-600" onClick={() => setNewOps(newOps.filter((_, j) => j !== i))}>Rimuovi</button>}
@@ -224,7 +212,7 @@ export function OnboardingWizard({ user }: { user: SessionUser }) {
             ? [
                 { label: 'Reparto', value: department ?? '—' },
                 { label: 'Mansione', value: jobRole },
-                { label: 'Postazione', value: <span className="font-mono">{station}</span> },
+                { label: 'Macchina', value: <span className="text-slate-500">assegnata dal QR del totem</span> },
                 { label: 'Abilitazioni', value: certs.length ? <span className="flex flex-wrap justify-end gap-1">{certs.map((c) => <Badge key={c} tone="blue">{c}</Badge>)}</span> : 'Nessuna' },
               ]
             : []),
@@ -241,7 +229,7 @@ export function OnboardingWizard({ user }: { user: SessionUser }) {
       lastName,
       phone,
       email: email.trim(),
-      profile: isEmployee && department ? { department, role: jobRole, station, certs } : undefined,
+      profile: isEmployee && department ? { department, role: jobRole, certs } : undefined,
       newOperators: isLead ? newOps.map((o) => ({ ...o, code: o.code.trim().toUpperCase(), name: o.name.trim() })) : undefined,
     };
     await complete(body);

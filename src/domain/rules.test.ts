@@ -15,9 +15,11 @@ import {
   detectAnomalies,
   detectOvertime,
   leaveHours,
+  liveStationOf,
+  machineBoard,
 } from './rules';
 import { buildPayrollCsv, buildPayrollJson } from './export';
-import type { LeaveRequest } from './types';
+import type { DepartmentId, Employee, LeaveRequest } from './types';
 
 const TODAY = '2026-12-01'; // martedì
 
@@ -224,5 +226,28 @@ describe('KPI HR ed export', () => {
     const json = JSON.parse(buildPayrollJson(k, 'MANUTENZIONE', TODAY));
     expect(json.lavoratori).toHaveLength(k.rows.length);
     expect(json.scope).toBe('MANUTENZIONE');
+  });
+});
+
+describe('macchine live (QR totem)', () => {
+  const base = buildSeed(TODAY).employees[0] as Employee;
+  const emp = (id: string, department: DepartmentId = 'PRESSE HF+TAGLIO') => ({ ...base, id, code: id.toUpperCase(), name: id, department });
+  const day = '2026-12-03';
+  const att = {
+    [`a|${day}`]: { employeeId: 'a', date: day, turnstileIn: '05:50', totemIn: '05:58', totemStation: 'PRESSA-HF-01' },
+    [`b|${day}`]: { employeeId: 'b', date: day, turnstileIn: '05:52', totemIn: '06:01', totemStation: 'PRESSA-HF-01' },
+    [`c|${day}`]: { employeeId: 'c', date: day, turnstileIn: '05:55' },
+    [`d|${day}`]: { employeeId: 'd', date: day, turnstileIn: '05:40', totemIn: '05:45', totemStation: 'TAGLIO-01', turnstileOut: '09:00' },
+    [`e|${day}`]: { employeeId: 'e', date: day, turnstileIn: '05:40', totemIn: '05:47', totemStation: 'BANCO-EXTRA' },
+  };
+  it('mette sotto ogni macchina chi ci lavora adesso', () => {
+    const { machines, noTotem } = machineBoard(['PRESSA-HF-01', 'TAGLIO-01'], ['a', 'b', 'c', 'd', 'e'].map((i) => emp(i)), att, day);
+    expect(machines.find((m) => m.station === 'PRESSA-HF-01')?.operators.map((o) => [o.employee.id, o.since])).toEqual([['a', '05:58'], ['b', '06:01']]);
+    expect(machines.find((m) => m.station === 'TAGLIO-01')?.operators).toEqual([]); // d è uscito dal tornello
+    expect(machines.find((m) => m.station === 'BANCO-EXTRA')?.operators).toHaveLength(1); // postazione non censita ma usata
+    expect(noTotem.map((e) => e.id)).toEqual(['c']);
+    expect(liveStationOf('a', att, day)).toEqual({ station: 'PRESSA-HF-01', since: '05:58' });
+    expect(liveStationOf('d', att, day)).toBeUndefined();
+    expect(liveStationOf('a', att, '2026-12-04')).toBeUndefined();
   });
 });

@@ -134,7 +134,6 @@ function CreateUserModal({ open, onClose, onCreated, candidates }: { open: boole
   const [email, setEmail] = useState('');
   const [department, setDepartment] = useState<DepartmentId | undefined>();
   const [jobRole, setJobRole] = useState('');
-  const [station, setStation] = useState('');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
@@ -143,7 +142,7 @@ function CreateUserModal({ open, onClose, onCreated, candidates }: { open: boole
   useEffect(() => {
     if (!open) return;
     setRole(undefined); setLinked(undefined); setFirstName(''); setLastName(''); setPrefix('+39'); setNumber(''); setEmail('');
-    setDepartment(undefined); setJobRole(''); setStation(''); setUsername(''); setPassword('');
+    setDepartment(undefined); setJobRole(''); setUsername(''); setPassword('');
     setRound((r) => r + 1); // ricomincia dalla prima domanda
   }, [open]);
 
@@ -164,14 +163,13 @@ function CreateUserModal({ open, onClose, onCreated, candidates }: { open: boole
     setLinked(c?.id);
     if (c) {
       const n = splitName(c.name);
-      setFirstName(n.firstName); setLastName(n.lastName); setDepartment(c.department); setJobRole(c.role); setStation(c.station);
+      setFirstName(n.firstName); setLastName(n.lastName); setDepartment(c.department); setJobRole(c.role);
     }
   };
   const pickDepartment = (id: DepartmentId) => {
     const d = departments.find((x) => x.id === id);
     setDepartment(id);
     setJobRole((r) => (d?.roles.includes(r) || linkedEmployee?.department === id ? r : ''));
-    setStation((s) => (d?.stations.includes(s) || linkedEmployee?.department === id ? s : ''));
   };
 
   const questions: Question[] = [
@@ -221,8 +219,7 @@ function CreateUserModal({ open, onClose, onCreated, candidates }: { open: boole
     });
   if (isEmployee)
     questions.push(
-      { id: 'jobRole', title: 'Qual è la sua mansione?', valid: !!jobRole, error: 'Seleziona la mansione.', render: (advance) => <ChoiceAnswer name="jobRole" value={jobRole} onPick={setJobRole} advance={advance} choices={keepCurrent(dept?.roles, linkedEmployee?.role).map((r) => ({ value: r, label: r }))} /> },
-      { id: 'station', title: 'In quale postazione lavorerà?', valid: !!station, error: 'Seleziona la postazione.', render: (advance) => <ChoiceAnswer name="station" value={station} onPick={setStation} advance={advance} choices={keepCurrent(dept?.stations, linkedEmployee?.station).map((s) => ({ value: s, label: s }))} /> },
+      { id: 'jobRole', title: 'Qual è la sua mansione?', hint: 'La macchina la registra il totem alla scansione del QR', valid: !!jobRole, error: 'Seleziona la mansione.', render: (advance) => <ChoiceAnswer name="jobRole" value={jobRole} onPick={setJobRole} advance={advance} choices={keepCurrent(dept?.roles, linkedEmployee?.role).map((r) => ({ value: r, label: r }))} /> },
     );
   const effectiveUsername = username.trim() || (isEmployee ? code.toLowerCase() : suggestUsername(firstName, lastName));
   questions.push(
@@ -258,7 +255,7 @@ function CreateUserModal({ open, onClose, onCreated, candidates }: { open: boole
             { label: 'Cellulare', value: `${prefix} ${number.trim()}` },
             { label: 'E-mail', value: email.trim() },
             ...(role && role !== 'HR' ? [{ label: isEmployee ? 'Reparto' : 'Reparto gestito', value: department ?? '—' }] : []),
-            ...(isEmployee ? [{ label: 'Mansione', value: `${jobRole} · ${station}` }, { label: 'Matricola', value: <span className="font-mono">{code}</span> }] : []),
+            ...(isEmployee ? [{ label: 'Mansione', value: jobRole }, { label: 'Macchina', value: 'assegnata dal QR del totem' }, { label: 'Matricola', value: <span className="font-mono">{code}</span> }] : []),
             { label: 'Nome utente', value: <span className="font-mono">{effectiveUsername}</span> },
           ]} />
           {isEmployee && department && (
@@ -287,7 +284,6 @@ function CreateUserModal({ open, onClose, onCreated, candidates }: { open: boole
       department: role === 'HR' ? undefined : department,
       employeeId: isEmployee ? linked : undefined,
       jobRole: isEmployee ? jobRole : undefined,
-      station: isEmployee ? station : undefined,
       username: effectiveUsername,
       password,
     };

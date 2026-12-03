@@ -61,7 +61,8 @@ export const employeeSchema = z.object({
   name: z.string().trim().min(2, 'Nome obbligatorio').max(120),
   department: z.enum(DEPARTMENT_IDS),
   role: z.string().trim().min(1, 'Mansione obbligatoria').max(120),
-  station: z.string().trim().min(1, 'Postazione obbligatoria').max(64),
+  /** Vuota finché il lavoratore non fa il primo check al totem */
+  station: z.string().trim().max(64),
   certs: z.array(z.enum(CERTIFICATIONS)).max(CERTIFICATIONS.length).transform((c) => [...new Set(c)]),
   status: z.enum(EMPLOYEE_STATUSES),
   monthlyHours: hours,
@@ -120,7 +121,7 @@ export const createUserSchema = z
     password,
   })
   .refine((u) => u.role === 'HR' || !!u.department, { message: 'Seleziona il reparto', path: ['department'] })
-  .refine((u) => u.role !== 'DIPENDENTE' || (!!u.jobRole && !!u.station), { message: 'Seleziona mansione e postazione', path: ['jobRole'] })
+  .refine((u) => u.role !== 'DIPENDENTE' || !!u.jobRole, { message: 'Seleziona la mansione', path: ['jobRole'] })
   .refine((u) => u.role === 'DIPENDENTE' || !!u.username, { message: 'Nome utente obbligatorio', path: ['username'] });
 
 export const updateUserSchema = z
@@ -139,7 +140,8 @@ export const onboardingSchema = z.object({
     .object({
       department: z.enum(DEPARTMENT_IDS),
       role: text('Mansione'),
-      station: text('Postazione'),
+      /** Ignorata: la postazione la assegna il QR del totem */
+      station: z.string().trim().max(64).optional(),
       certs: z.array(z.enum(CERTIFICATIONS)).max(CERTIFICATIONS.length).transform((c) => [...new Set(c)]),
     })
     .optional(),
@@ -149,7 +151,6 @@ export const onboardingSchema = z.object({
         code: employeeCode,
         name: z.string().trim().min(2, 'Nome obbligatorio').max(120),
         role: text('Mansione'),
-        station: text('Postazione'),
       }),
     )
     .max(50)

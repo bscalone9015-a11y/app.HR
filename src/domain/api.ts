@@ -160,7 +160,6 @@ export interface CreateUserInput {
   /** Dipendente già presente nel listone, senza accesso */
   employeeId?: string;
   jobRole?: string;
-  station?: string;
   /** Di default, per il dipendente, la matricola */
   username?: string;
   password: string;
@@ -176,7 +175,6 @@ export interface UpdateUserInput {
 export interface OnboardingProfile {
   department: DepartmentId;
   role: string;
-  station: string;
   certs: string[];
 }
 
@@ -185,7 +183,6 @@ export interface NewOperatorInput {
   code: string;
   name: string;
   role: string;
-  station: string;
 }
 
 export interface OnboardingInput {
