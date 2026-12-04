@@ -44,6 +44,9 @@ import {
   leaveSchema,
   loginSchema,
   onboardingSchema,
+  biometricLoginSchema,
+  biometricRegisterSchema,
+  deleteUserSchema,
   scanSchema,
   shiftSchema,
   updateUserSchema,
@@ -63,7 +66,7 @@ export interface AppOptions {
   reminderIntervalMs?: number;
 }
 
-const PUBLIC_API = new Set(['/api/health', '/api/auth/config', '/api/auth/login']);
+const PUBLIC_API = new Set(['/api/health', '/api/auth/config', '/api/auth/login', '/api/auth/biometric/login-options', '/api/auth/biometric/login']);
 
 export function createApp({ db, clock = () => new Date(), demo = false, staticDir, limiter = new LoginLimiter(), reminderIntervalMs = 0 }: AppOptions) {
   const services = createServices(db, clock);
@@ -183,6 +186,39 @@ export function createApp({ db, clock = () => new Date(), demo = false, staticDi
     res.json(body);
   });
 
+  // ------------------------------------------------ Face ID / impronta (passkey WebAuthn)
+  app.post('/api/auth/biometric/login-options', (_req, res) => {
+    res.json(services.biometricLoginOptions());
+  });
+  app.post('/api/auth/biometric/login', (req, res) => {
+    const parsed = biometricLoginSchema.safeParse(req.body ?? {});
+    if (!parsed.success) throw new AppError(400, 'Dati non validi', firstIssue(parsed.error));
+    const now = clock();
+    const key = `${req.ip}|bio|${parsed.data.id}`;
+    const wait = limiter.retryAfter(key, now.getTime());
+    if (wait > 0) throw new AppError(429, 'Troppi tentativi', `Riprova tra ${Math.ceil(wait / 60)} minuti.`);
+    let user;
+    try {
+      user = services.loginBiometric(parsed.data, req.get('host') ?? '');
+    } catch (e) {
+      limiter.fail(key, now.getTime());
+      throw e;
+    }
+    limiter.reset(key);
+    const session = transaction(db, () => createSession(db, user.id, now));
+    setSessionCookie(req, res, session.token, session.expires);
+    const body: MeResponse = { user: toSessionUser(user) };
+    res.json(body);
+  });
+  app.get('/api/auth/biometric', (_req, res) => {
+    res.json(services.biometricDevices(actorOf(res)));
+  });
+  app.post('/api/auth/biometric/register-options', (_req, res) => {
+    res.json(services.biometricRegisterOptions(actorOf(res)));
+  });
+  app.post('/api/auth/biometric/register', mutation(biometricRegisterSchema, (b, a, req) => services.registerBiometric(a, b, req.get('host') ?? ''), 201));
+  app.delete('/api/auth/biometric', mutation(z.object({}), (_b, a) => services.removeBiometric(a)));
+
   app.post('/api/auth/logout', (req, res) => {
     const token = readSessionToken(req);
     if (token) destroySession(db, token);
@@ -271,6 +307,7 @@ export function createApp({ db, clock = () => new Date(), demo = false, staticDi
   });
   app.post('/api/users', mutation(createUserSchema, (b, a) => services.createUser(a, b), 201));
   app.patch('/api/users/:id', mutation(updateUserSchema, (b, a, req) => services.updateUser(a, param(req, 'id'), b)));
+  app.delete('/api/users/:id', mutation(deleteUserSchema, (b, a, req) => services.deleteUser(a, param(req, 'id'), b)));
 
   // ---------------------------------------------------------------- reset demo
   app.post('/api/admin/reset', requireCap('demo.reset'), (req, res) => {

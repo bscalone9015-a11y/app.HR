@@ -165,9 +165,58 @@ export interface CreateUserInput {
   password: string;
 }
 
+/** HR: modifica di qualsiasi account (dati, ruolo, reparto, stato, password) */
 export interface UpdateUserInput {
   active?: boolean;
   password?: string;
+  firstName?: string;
+  lastName?: string;
+  phone?: string;
+  email?: string;
+  /** Tra caporeparto, capoturno e HR; il dipendente resta dipendente */
+  role?: Role;
+  /** Reparto gestito (capi) o reparto del lavoratore (dipendente: sposta anche il listone) */
+  department?: DepartmentId;
+  /** Dipendente: mansione nel nuovo reparto */
+  jobRole?: string;
+}
+
+/** HR: eliminazione di un account (es. dimissioni) */
+export interface DeleteUserInput {
+  /** Dipendente: toglie anche il lavoratore dal listone, con turni, richieste e timbrature */
+  removeFromRoster?: boolean;
+}
+
+// ------------------------------------------------------------------ accesso biometrico
+/** Opzioni per creare la passkey del dispositivo (Face ID / impronta) */
+export interface BiometricRegisterOptions {
+  challenge: string;
+  rpName: string;
+  user: { id: string; name: string; displayName: string };
+  /** Passkey già registrate per questo account */
+  excludeCredentials: string[];
+}
+
+export interface BiometricRegisterInput {
+  id: string;
+  publicKey: string;
+  clientDataJSON: string;
+  authenticatorData: string;
+  label: string;
+}
+
+export interface BiometricLoginInput {
+  id: string;
+  clientDataJSON: string;
+  authenticatorData: string;
+  signature: string;
+}
+
+export interface BiometricDevice {
+  id: string;
+  label: string;
+  createdAt: string;
+  lastUsedAt?: string;
 }
 
 // ------------------------------------------------------------------ questionario iniziale

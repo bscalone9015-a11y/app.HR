@@ -126,8 +126,37 @@ export const createUserSchema = z
   .refine((u) => u.role === 'DIPENDENTE' || !!u.username, { message: 'Nome utente obbligatorio', path: ['username'] });
 
 export const updateUserSchema = z
-  .object({ active: z.boolean().optional(), password: password.optional() })
-  .refine((u) => u.active !== undefined || u.password !== undefined, { message: 'Nessuna modifica richiesta' });
+  .object({
+    active: z.boolean().optional(),
+    password: password.optional(),
+    firstName: personName('Nome').optional(),
+    lastName: personName('Cognome').optional(),
+    phone: phone.optional(),
+    email: email.optional(),
+    role: z.enum(ROLES).optional(),
+    department: z.enum(DEPARTMENT_IDS).optional(),
+    jobRole: z.string().trim().max(120).optional(),
+  })
+  .refine((u) => Object.values(u).some((v) => v !== undefined), { message: 'Nessuna modifica richiesta' })
+  .refine((u) => (u.firstName === undefined) === (u.lastName === undefined), { message: 'Indica nome e cognome', path: ['lastName'] });
+
+export const deleteUserSchema = z.object({ removeFromRoster: z.boolean().default(false) });
+
+// ------------------------------------------------------------------ accesso biometrico
+const b64url = (max: number) => z.string().regex(/^[A-Za-z0-9_-]+={0,2}$/, 'Codifica non valida').max(max);
+export const biometricRegisterSchema = z.object({
+  id: b64url(1024),
+  publicKey: b64url(1024),
+  clientDataJSON: b64url(4096),
+  authenticatorData: b64url(4096),
+  label: z.string().trim().max(80).default(''),
+});
+export const biometricLoginSchema = z.object({
+  id: b64url(1024),
+  clientDataJSON: b64url(4096),
+  authenticatorData: b64url(4096),
+  signature: b64url(512),
+});
 
 // ------------------------------------------------------------------ questionario iniziale
 const text = (label: string) => z.string().trim().min(1, `${label} obbligatoria`).max(120);

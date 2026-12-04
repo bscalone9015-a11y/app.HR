@@ -4,6 +4,7 @@
 // modifiche fatte da altri dispositivi, dagli eventi SSE del server.
 // ---------------------------------------------------------------------------
 import { create } from 'zustand';
+import { biometricErrorMessage, rememberBiometricUser, signInWithBiometric } from '../lib/biometric';
 import { api, ApiError, setUnauthorizedHandler } from '../api/client';
 import type { AuthConfig, EmployeeInput, MutationResponse, Notice, OnboardingInput, Snapshot } from '../domain/api';
 import type { SessionUser } from '../domain/permissions';
@@ -34,6 +35,8 @@ interface AppActions {
   /** Verifica la sessione esistente (cookie) e carica la configurazione del login */
   bootstrap: () => Promise<void>;
   login: (username: string, password: string) => Promise<boolean>;
+  /** Accesso con Face ID / impronta (passkey del dispositivo) */
+  loginBiometric: () => Promise<boolean>;
   logout: () => Promise<void>;
   changePassword: (currentPassword: string, newPassword: string) => Promise<boolean>;
   /** Carica lo stato e si iscrive agli aggiornamenti live; restituisce la funzione di cleanup */
@@ -147,6 +150,21 @@ export const useApp = create<AppState>()((set, get) => {
         return true;
       } catch (err) {
         notify(err instanceof ApiError ? err.notice : { kind: 'error', title: 'Accesso non riuscito' });
+        return false;
+      }
+    },
+
+    loginBiometric: async () => {
+      try {
+        const { challenge } = await api.biometricLoginOptions();
+        const signed = await signInWithBiometric(challenge);
+        const { user } = await api.biometricLogin(signed);
+        rememberBiometricUser(user.displayName);
+        set({ ...EMPTY, auth: 'authenticated', user, status: 'loading' });
+        notify({ kind: 'success', title: `Benvenuto, ${user.displayName}` });
+        return true;
+      } catch (err) {
+        notify(err instanceof ApiError ? err.notice : { kind: 'error', title: 'Accesso biometrico non riuscito', message: biometricErrorMessage(err) });
         return false;
       }
     },

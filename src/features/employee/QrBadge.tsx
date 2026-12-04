@@ -57,7 +57,17 @@ export function QrBadge({ employee, department, canSimulate = false }: { employe
   ];
 
   return (
-    <Card title="Badge QR dinamico" subtitle="Doppio controllo presenze: tornello + totem macchina">
+    <Card title="Il tuo badge" subtitle={`QR dinamico: si rinnova ogni ${QR_REFRESH_SECONDS} secondi · tornello + totem macchina`}>
+      <div className="mb-4 flex items-center justify-between gap-3 rounded-xl bg-brand-600 px-4 py-3 text-white" data-testid="employee-badge">
+        <div className="min-w-0">
+          <p className="text-[11px] uppercase tracking-wide text-white/80">Codice dipendente</p>
+          <p className="font-mono text-2xl font-bold tracking-wider" data-testid="employee-code">{employee.code}</p>
+        </div>
+        <div className="min-w-0 text-right text-sm">
+          <p className="truncate font-semibold">{employee.name}</p>
+          <p className="truncate text-xs text-white/80">{employee.department}</p>
+        </div>
+      </div>
       <div className="mb-4 grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1 dark:bg-slate-800" role="tablist">
         {TARGETS.map((t) => (
           <button
@@ -76,7 +86,7 @@ export function QrBadge({ employee, department, canSimulate = false }: { employe
 
       <div className="flex flex-col items-center gap-3 sm:flex-row sm:items-start">
         <div className="rounded-2xl bg-white p-3 ring-1 ring-slate-200" data-testid="qr-code" data-token={token}>
-          <QRCodeSVG value={payload} size={176} level="M" marginSize={0} />
+          <QRCodeSVG value={payload} size={208} level="M" marginSize={0} />
         </div>
         <div className="w-full min-w-0 flex-1 space-y-3">
           <div className="flex flex-wrap items-center gap-2 text-xs">

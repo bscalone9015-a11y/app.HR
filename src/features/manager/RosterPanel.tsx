@@ -26,7 +26,7 @@ export function RosterPanel({ department, user }: { department: Department; user
   return (
     <Card
       title={`Listone reparto — ${department.id}`}
-      subtitle={`${roster.length} operatori · ${roster.filter((e) => e.onboardedAt).length} hanno compilato il questionario · max ${maxAbsentFor(roster.length)} assenti al giorno · oggi ${absent.size} assenti`}
+      subtitle={`${roster.length} operatori · max ${maxAbsentFor(roster.length)} assenti al giorno · oggi ${absent.size} assenti`}
       actions={<Button onClick={openNew} data-testid="add-worker">+ Nuovo lavoratore</Button>}
     >
       <p className="mb-2 text-xs text-slate-500">Tocca il nome di un lavoratore per aprire la sua scheda con dati personali e contatti.</p>

@@ -19,6 +19,7 @@ import {
   LoginLimiter,
   scopeSnapshot,
   seedDemoUsers,
+  completeDemoAccounts,
   sessionUser,
   toSessionUser,
   verifyPassword,
@@ -36,6 +37,9 @@ import {
   leaveSchema,
   loginSchema,
   onboardingSchema,
+  biometricLoginSchema,
+  biometricRegisterSchema,
+  deleteUserSchema,
   scanSchema,
   shiftSchema,
   updateUserSchema,
@@ -109,6 +113,8 @@ export async function startDemoServer() {
   const now = clock();
   if (repo.isEmpty(db)) seedDatabase(db, buildSeed(toISODate(now)));
   if (repo.userCount(db) === 0) seedDemoUsers(db, now);
+  // account demo salvati: il questionario non si ripropone (anche per i dati delle versioni precedenti)
+  transaction(db, () => completeDemoAccounts(db, now));
 
   const services = createServices(db, clock);
   const limiter = new LoginLimiter();
@@ -215,6 +221,26 @@ export async function startDemoServer() {
       const me: MeResponse = { user: toSessionUser(user) };
       return json(me);
     }
+    if (method === 'POST' && path === '/api/auth/biometric/login-options') return json(services.biometricLoginOptions());
+    if (method === 'POST' && path === '/api/auth/biometric/login') {
+      const input = parse(biometricLoginSchema, body);
+      const t = clock();
+      const key = `browser|bio|${input.id}`;
+      const wait = limiter.retryAfter(key, t.getTime());
+      if (wait > 0) throw new AppError(429, 'Troppi tentativi', `Riprova tra ${Math.ceil(wait / 60)} minuti.`);
+      let user;
+      try {
+        user = services.loginBiometric(input, location.host);
+      } catch (e) {
+        limiter.fail(key, t.getTime());
+        throw e;
+      }
+      limiter.reset(key);
+      const s = transaction(db, () => createSession(db, user.id, t));
+      store.set(session, TOKEN_KEY, s.token);
+      persist();
+      return json({ user: toSessionUser(user) } satisfies MeResponse);
+    }
     if (method === 'POST' && path === '/api/auth/logout') {
       if (token) destroySession(db, token);
       store.set(session, TOKEN_KEY, null);
@@ -236,6 +262,7 @@ export async function startDemoServer() {
       if (path === '/api/auth/me') return json({ user: a } satisfies MeResponse);
       if (path === '/api/state') return json(snapshotFor(a));
       if (path === '/api/users') return json(services.listUsers(a));
+      if (path === '/api/auth/biometric') return json(services.biometricDevices(a));
       if (path === '/api/departments') return json(repo.departments(db));
       if (path === '/api/hr/kpis') {
         need(a, 'payroll.view');
@@ -253,6 +280,8 @@ export async function startDemoServer() {
       }
     }
     if (method === 'POST') {
+      if (path === '/api/auth/biometric/register-options') return json(services.biometricRegisterOptions(a));
+      if (path === '/api/auth/biometric/register') return mutation(a, services.registerBiometric(a, parse(biometricRegisterSchema, body), location.host), 201);
       if (path === '/api/onboarding') return mutation(a, services.completeOnboarding(a, parse(onboardingSchema, body)));
       if (path === '/api/auth/password') return mutation(a, services.changeOwnPassword(a, parse(changePasswordSchema, body)));
       if (path === '/api/leave-requests') return mutation(a, services.submitLeave(a, parse(leaveSchema, body)), 201);
@@ -290,6 +319,10 @@ export async function startDemoServer() {
     if (method === 'PUT') {
       if (m(/^\/api\/employees\/([^/]+)$/)) return mutation(a, services.upsertEmployee(a, { ...parse(employeeSchema, body), id: id(/^\/api\/employees\/([^/]+)$/) }));
       if (path === '/api/shifts') return mutation(a, services.setShift(a, parse(shiftSchema, body)));
+    }
+    if (method === 'DELETE') {
+      if (path === '/api/auth/biometric') return mutation(a, services.removeBiometric(a));
+      if (m(/^\/api\/users\/([^/]+)$/)) return mutation(a, services.deleteUser(a, id(/^\/api\/users\/([^/]+)$/), parse(deleteUserSchema, body ?? {})));
     }
     if (method === 'PATCH' && m(/^\/api\/users\/([^/]+)$/))
       return mutation(a, services.updateUser(a, id(/^\/api\/users\/([^/]+)$/), parse(updateUserSchema, body)));

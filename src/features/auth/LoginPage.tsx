@@ -1,4 +1,5 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
+import { biometricAvailable, biometricName, biometricUser } from '../../lib/biometric';
 import { ROLE_LABEL, type Role } from '../../domain/permissions';
 import { useApp } from '../../store/appStore';
 import { Badge, Button, Field, inputCls } from '../../components/ui/primitives';
@@ -13,7 +14,19 @@ const ROLE_TONE = { DIPENDENTE: 'slate', CAPOTURNO: 'amber', CAPOREPARTO: 'blue'
 
 export function LoginPage() {
   const login = useApp((s) => s.login);
+  const loginBiometric = useApp((s) => s.loginBiometric);
   const config = useApp((s) => s.authConfig);
+  const [bio, setBio] = useState(false);
+  const lastBioUser = biometricUser();
+  useEffect(() => {
+    void biometricAvailable().then(setBio);
+  }, []);
+  const bioLogin = async () => {
+    if (busy) return;
+    setBusy(true);
+    await loginBiometric();
+    setBusy(false);
+  };
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
@@ -44,6 +57,23 @@ export function LoginPage() {
             <p className="text-sm text-slate-500">Accedi con le tue credenziali aziendali</p>
           </div>
         </div>
+        {bio && (
+          <div className="mb-4 rounded-2xl border border-slate-200 bg-white p-5 text-center shadow-sm dark:border-slate-800 dark:bg-slate-900" data-testid="biometric-login">
+            <button
+              type="button"
+              onClick={() => void bioLogin()}
+              disabled={busy}
+              data-testid="biometric-login-button"
+              className="mx-auto flex w-full items-center justify-center gap-3 rounded-xl bg-brand-600 px-4 py-3.5 text-base font-semibold text-white shadow-sm transition hover:bg-brand-700 disabled:opacity-60"
+            >
+              <FaceIdIcon />
+              Accedi con {biometricName()}
+            </button>
+            <p className="mt-2 text-xs text-slate-500">
+              {lastBioUser ? `Ultimo accesso biometrico: ${lastBioUser}` : 'Attivalo dal menu utente dopo il primo accesso con password.'}
+            </p>
+          </div>
+        )}
         <form onSubmit={submit} className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900" data-testid="login-form">
           <Field label="Nome utente o matricola">
             {(id) => <input id={id} name="username" autoComplete="username" autoCapitalize="none" spellCheck={false} required className={inputCls} value={username} onChange={(e) => setUsername(e.target.value)} placeholder="es. emp-89421" />}
@@ -87,5 +117,15 @@ export function LoginPage() {
         )}
       </div>
     </div>
+  );
+}
+
+/** Icona viso/impronta per il pulsante di accesso biometrico */
+export function FaceIdIcon({ className = 'h-6 w-6' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" className={className} aria-hidden>
+      <path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2" />
+      <path d="M9 9.5v1M15 9.5v1M12 9.5v3.5h-1M9.5 15.5c1.5 1.2 3.5 1.2 5 0" />
+    </svg>
   );
 }

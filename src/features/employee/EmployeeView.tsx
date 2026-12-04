@@ -35,18 +35,18 @@ export function EmployeeView({ employeeId, canSimulateScans = false }: { employe
   const calendar = <LeaveCalendar employee={employee} />;
   const shifts = <ShiftsAndHistory employee={employee} />;
 
-  // Mobile-first: il badge QR (usato al tornello) segue subito il profilo
+  // Appena entrato il lavoratore vede subito il badge QR (si rinnova ogni 30 s) e il suo codice dipendente
   if (!isDesktop)
     return (
       <div className="space-y-4">
-        {profile}{calendar}{qr}{punches}{meter}{shifts}
+        {qr}{profile}{calendar}{punches}{meter}{shifts}
       </div>
     );
 
   return (
     <div className="grid grid-cols-2 gap-4">
-      <div className="space-y-4">{profile}{calendar}</div>
-      <div className="space-y-4">{qr}{meter}{punches}{shifts}</div>
+      <div className="space-y-4">{qr}{profile}</div>
+      <div className="space-y-4">{calendar}{meter}{punches}{shifts}</div>
     </div>
   );
 }

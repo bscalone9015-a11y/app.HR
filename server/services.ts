@@ -18,8 +18,13 @@ import {
   type ShiftReminder,
 } from '../src/domain/rules';
 import type {
+  BiometricDevice,
+  BiometricLoginInput,
+  BiometricRegisterInput,
+  BiometricRegisterOptions,
   ChangePasswordInput,
   CreateUserInput,
+  DeleteUserInput,
   EmployeeInput,
   JustificationInput,
   LeaveDecisionInput,
@@ -35,6 +40,7 @@ import type { AttendanceRecord, DepartmentId, Employee, Justification, LeaveRequ
 import { formatDate, nowHHMM, rangesOverlap, toISODate, uid, weekDayOf } from '../src/lib/dates';
 import { joinName } from '../src/domain/contacts';
 import { hashPassword, toSessionUser, verifyPassword } from './auth';
+import { BiometricError, ChallengeStore, toB64url, verifyAssertion, verifyRegistration } from './biometric';
 import { repo, transaction, type Db, type UserRecord } from './db';
 
 export type Clock = () => Date;
@@ -85,7 +91,18 @@ export const toAccount = (u: UserRecord): UserAccount => ({
   createdAt: u.createdAt,
 });
 
+/** Errori di verifica biometrica come errori applicativi */
+const bio = <T>(fn: () => T, status = 400): T => {
+  try {
+    return fn();
+  } catch (e) {
+    if (e instanceof BiometricError) throw new AppError(status, 'Accesso biometrico non riuscito', e.message);
+    throw e;
+  }
+};
+
 export function createServices(db: Db, clock: Clock) {
+  const challenges = new ChallengeStore();
   const today = () => toISODate(clock());
   const nowIso = () => clock().toISOString();
 
@@ -467,6 +484,9 @@ export function createServices(db: Db, clock: Clock) {
       return transaction(db, () => {
         const user = repo.user(db, actor.id);
         if (!user) throw notFound('Utente');
+        // account già salvato: i dati li modifica solo l'HR (l'HR può aggiornare i propri)
+        if (user.onboardedAt && user.role !== 'HR')
+          throw new AppError(409, 'Account già completo', "I tuoi dati sono salvati: per modificarli rivolgiti all'ufficio HR.");
         const now = nowIso();
         const changes: string[] = [];
         const displayName = joinName(input.firstName, input.lastName);
@@ -545,8 +565,8 @@ export function createServices(db: Db, clock: Clock) {
           if (!dept.roles.includes(role) && role !== existing?.role) throw new AppError(400, 'Mansione non valida', `Scegli una mansione del reparto ${dept.id}.`);
           const code = existing?.code ?? nextEmployeeCode();
           const employee: Employee = existing
-            ? { ...existing, name: displayName, department: dept.id, role, station, phone: input.phone, email: input.email }
-            : { id: code.toLowerCase(), code, name: displayName, department: dept.id, role, station, certs: [], status: 'In Servizio', ...PAYROLL_DEFAULTS, phone: input.phone, email: input.email };
+            ? { ...existing, name: displayName, department: dept.id, role, station, phone: input.phone, email: input.email, onboardedAt: existing.onboardedAt ?? nowIso() }
+            : { id: code.toLowerCase(), code, name: displayName, department: dept.id, role, station, certs: [], status: 'In Servizio', ...PAYROLL_DEFAULTS, phone: input.phone, email: input.email, onboardedAt: nowIso() };
           writeEmployee(employee, existing);
           employeeId = employee.id;
           defaultUsername = code.toLowerCase();
@@ -574,6 +594,8 @@ export function createServices(db: Db, clock: Clock) {
           createdAt: nowIso(),
           phone: input.phone,
           email: input.email,
+          // l'HR ha già inserito tutti i dati: al primo accesso niente questionario
+          onboardedAt: nowIso(),
         };
         repo.insertUser(db, user);
         repo.audit(db, 'user.created', { id: user.id, username: user.username, role: user.role }, user.createdAt, actor.id);
@@ -584,6 +606,10 @@ export function createServices(db: Db, clock: Clock) {
       });
     },
 
+    /**
+     * HR: modifica qualsiasi account. Nome e contatti si riflettono sul listone; per un dipendente
+     * il cambio di reparto sposta il lavoratore (con mansione del nuovo reparto) e le sue richieste aperte.
+     */
     updateUser(actor: SessionUser, id: string, input: UpdateUserInput): ServiceResult<UserAccount> {
       return transaction(db, () => {
         requireCap(actor, 'users.manage');
@@ -591,6 +617,53 @@ export function createServices(db: Db, clock: Clock) {
         if (!user) throw notFound('Utente');
         if (input.active === false && user.id === actor.id) throw new AppError(409, 'Non puoi disattivare il tuo account');
         const messages: string[] = [];
+
+        // ruolo: tra caporeparto, capoturno e HR; il dipendente è legato al listone
+        const role = input.role ?? user.role;
+        if (role !== user.role && (role === 'DIPENDENTE' || user.role === 'DIPENDENTE'))
+          throw new AppError(409, 'Cambio ruolo non possibile', "Un dipendente è legato al listone: crea un nuovo accesso per un ruolo diverso.");
+        if (role !== user.role && user.id === actor.id) throw new AppError(409, 'Non puoi cambiare il tuo ruolo');
+
+        const displayName = input.firstName !== undefined ? joinName(input.firstName, input.lastName ?? '') : user.displayName;
+        const phone = input.phone ?? user.phone;
+        const email = input.email ?? user.email;
+        let department = isDeptLead(role) ? (input.department ?? user.department) : undefined;
+        if (isDeptLead(role) && !repo.department(db, department ?? '')) throw new AppError(400, 'Seleziona il reparto');
+        if (role === 'HR') department = undefined;
+
+        if (user.role === 'DIPENDENTE' && user.employeeId) {
+          const e = getEmployee(user.employeeId);
+          const dept = repo.department(db, input.department ?? e.department);
+          if (!dept) throw notFound('Reparto');
+          const moved = dept.id !== e.department;
+          const jobRole = input.jobRole ?? (moved ? '' : e.role);
+          if (!dept.roles.includes(jobRole) && jobRole !== e.role) throw new AppError(400, 'Mansione non valida', `Scegli una mansione del reparto ${dept.id}.`);
+          const next: Employee = {
+            ...e,
+            name: input.firstName !== undefined ? displayName : e.name,
+            phone: input.phone ?? e.phone,
+            email: input.email ?? e.email,
+            department: dept.id,
+            role: jobRole,
+            station: moved ? '' : e.station,
+          };
+          if (JSON.stringify(next) !== JSON.stringify(e)) {
+            writeEmployee(next, e);
+            if (moved) messages.push(`spostato nel listone ${dept.id}`);
+            else messages.push('listone aggiornato');
+          }
+        }
+
+        const changedProfile =
+          displayName !== user.displayName || role !== user.role || (department ?? null) !== (user.department ?? null) || phone !== user.phone || email !== user.email;
+        if (changedProfile) {
+          repo.updateUserAccount(db, { id, displayName, role, department, phone, email });
+          if (role !== user.role) messages.push(`ruolo ${user.role} → ${role}`);
+          if (isDeptLead(role) && department !== user.department) messages.push(`reparto ${department}`);
+          if (displayName !== user.displayName || phone !== user.phone || email !== user.email) messages.push('dati personali aggiornati');
+          // cambia il perimetro: la sessione aperta va rifatta
+          if ((role !== user.role || department !== user.department) && id !== actor.id) repo.deleteUserSessions(db, id);
+        }
         if (input.active !== undefined && input.active !== user.active) {
           repo.setUserActive(db, id, input.active);
           if (!input.active) repo.deleteUserSessions(db, id);
@@ -601,11 +674,90 @@ export function createServices(db: Db, clock: Clock) {
           if (id !== actor.id) repo.deleteUserSessions(db, id);
           messages.push('password reimpostata');
         }
-        repo.audit(db, 'user.updated', { id, active: input.active, passwordReset: !!input.password }, nowIso(), actor.id);
+        repo.audit(db, 'user.updated', { id, changes: messages }, nowIso(), actor.id);
         return {
           result: toAccount(repo.user(db, id) as UserRecord),
           notice: { kind: 'success', title: `Account ${user.username} aggiornato`, message: messages.join(', ') || 'Nessuna modifica' },
         };
+      });
+    },
+
+    /** HR: elimina un account (es. dimissioni); per un dipendente, a scelta, anche dal listone */
+    deleteUser(actor: SessionUser, id: string, input: DeleteUserInput): ServiceResult {
+      return transaction(db, () => {
+        requireCap(actor, 'users.manage');
+        const user = repo.user(db, id);
+        if (!user) throw notFound('Utente');
+        if (user.id === actor.id) throw new AppError(409, 'Non puoi eliminare il tuo account');
+        if (user.role === 'HR' && repo.users(db).filter((u) => u.role === 'HR' && u.active).length <= 1)
+          throw new AppError(409, "Serve almeno un account HR attivo");
+        repo.deleteUser(db, id); // sessioni e passkey vanno via a cascata
+        let roster = '';
+        if (input.removeFromRoster && user.employeeId) {
+          const e = repo.employee(db, user.employeeId);
+          if (e) {
+            repo.deleteEmployee(db, e.id);
+            roster = ` ${e.name} (${e.code}) tolto dal listone ${e.department}.`;
+          }
+        }
+        repo.audit(db, 'user.deleted', { id, username: user.username, role: user.role, removeFromRoster: !!input.removeFromRoster }, nowIso(), actor.id);
+        return { notice: { kind: 'success', title: 'Account eliminato', message: `${user.displayName} · ${user.username}.${roster}` } };
+      });
+    },
+
+    // ------------------------------------------------------------------ accesso biometrico
+    biometricRegisterOptions(actor: SessionUser): BiometricRegisterOptions {
+      return {
+        challenge: challenges.issue(clock().getTime(), actor.id),
+        rpName: 'WorkShift Pro',
+        user: { id: toB64url(new TextEncoder().encode(actor.id)), name: actor.username, displayName: actor.displayName },
+        excludeCredentials: repo.biometricCredentials(db, actor.id).map((c) => c.id),
+      };
+    },
+
+    registerBiometric(actor: SessionUser, input: BiometricRegisterInput, host: string): ServiceResult<BiometricDevice> {
+      return transaction(db, () => {
+        const challenge = bio(() => challenges.take(input.clientDataJSON, clock().getTime(), actor.id));
+        const { publicKey, signCount } = bio(() => verifyRegistration(input, { challenge, host }));
+        if (repo.biometricCredential(db, input.id)) throw new AppError(409, 'Dispositivo già registrato');
+        const label = input.label || 'Dispositivo';
+        repo.insertBiometricCredential(db, { id: input.id, userId: actor.id, publicKey, signCount, label, createdAt: nowIso() });
+        repo.audit(db, 'biometric.registered', { label }, nowIso(), actor.id);
+        return {
+          result: { id: input.id, label, createdAt: nowIso() },
+          notice: { kind: 'success', title: 'Accesso biometrico attivato', message: `Dal prossimo accesso su ${label} basta Face ID o l'impronta.` },
+        };
+      });
+    },
+
+    biometricDevices(actor: SessionUser): BiometricDevice[] {
+      return repo.biometricCredentials(db, actor.id).map(({ id, label, createdAt, lastUsedAt }) => ({ id, label, createdAt, lastUsedAt }));
+    },
+
+    removeBiometric(actor: SessionUser): ServiceResult {
+      return transaction(db, () => {
+        repo.deleteBiometricCredentials(db, actor.id);
+        repo.audit(db, 'biometric.removed', {}, nowIso(), actor.id);
+        return { notice: { kind: 'info', title: 'Accesso biometrico disattivato', message: 'Accederai di nuovo con nome utente e password.' } };
+      });
+    },
+
+    biometricLoginOptions(): { challenge: string } {
+      return { challenge: challenges.issue(clock().getTime()) };
+    },
+
+    /** Verifica la firma della passkey: restituisce l'utente a cui aprire la sessione */
+    loginBiometric(input: BiometricLoginInput, host: string): UserRecord {
+      return transaction(db, () => {
+        const challenge = bio(() => challenges.take(input.clientDataJSON, clock().getTime()), 401);
+        const cred = repo.biometricCredential(db, input.id);
+        if (!cred) throw new AppError(401, 'Dispositivo non riconosciuto', 'Accedi con la password e riattiva Face ID / impronta.');
+        const user = repo.user(db, cred.userId);
+        if (!user || !user.active) throw new AppError(401, 'Account non attivo');
+        const { signCount } = bio(() => verifyAssertion(input, cred.publicKey, cred.signCount, { challenge, host }), 401);
+        repo.touchBiometricCredential(db, cred.id, signCount, nowIso());
+        repo.audit(db, 'auth.login', { username: user.username, via: 'biometric' }, nowIso(), user.id);
+        return user;
       });
     },
 

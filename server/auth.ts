@@ -141,13 +141,28 @@ export interface DemoAccount {
   detail: string;
 }
 
-/** Crea un account per ogni lavoratore, un caporeparto e un capoturno per reparto e un account HR (password condivisa demo) */
+/**
+ * Crea un account per ogni lavoratore, un caporeparto e un capoturno per reparto e un account HR (password condivisa demo).
+ * Sono già completi (contatti inclusi): al primo accesso nessun questionario.
+ */
 export function seedDemoUsers(db: Db, now: Date): DemoAccount[] {
   const hash = hashPassword(DEMO_PASSWORD); // un solo hash: è un ambiente demo
   const createdAt = now.toISOString();
   const accounts: DemoAccount[] = [];
+  let n = 0;
+  /** Contatti demo plausibili: gli account demo sono già completi, come se creati dall'HR */
+  const contacts = (name: string) => {
+    n++;
+    const slug = name.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z]+/g, '.').replace(/^\.|\.$/g, '');
+    return { phone: `+39347${String(1000000 + n * 7919).slice(-7)}`, email: `${slug || 'utente'}@workshift.example` };
+  };
   const add = (u: Omit<UserRecord, 'passwordHash' | 'active' | 'createdAt'>, detail: string) => {
-    repo.insertUser(db, { ...u, passwordHash: hash, active: true, createdAt });
+    const c = contacts(u.displayName);
+    if (u.employeeId) {
+      const e = repo.employee(db, u.employeeId);
+      if (e) repo.upsertEmployee(db, { ...e, phone: e.phone ?? c.phone, email: e.email ?? c.email, onboardedAt: e.onboardedAt ?? createdAt });
+    }
+    repo.insertUser(db, { phone: c.phone, email: c.email, onboardedAt: createdAt, ...u, passwordHash: hash, active: true, createdAt });
     accounts.push({ username: u.username, role: u.role, displayName: u.displayName, detail });
   };
   add({ id: 'u-hr-admin', username: 'hr.admin', displayName: 'Ufficio HR', role: 'HR' }, 'Accesso completo');
@@ -158,6 +173,26 @@ export function seedDemoUsers(db: Db, now: Date): DemoAccount[] {
   for (const e of repo.employees(db))
     add({ id: `u-${e.id}`, username: e.code.toLowerCase(), displayName: e.name, role: 'DIPENDENTE', employeeId: e.id }, `${e.name} · ${e.department}`);
   return accounts;
+}
+
+/**
+ * Solo demo: gli account demo creati prima di questa versione (senza questionario compilato)
+ * diventano completi, così il questionario non viene riproposto e i dati salvati restano.
+ */
+export function completeDemoAccounts(db: Db, now: Date): number {
+  const at = now.toISOString();
+  let n = 0;
+  for (const u of repo.users(db)) {
+    if (u.onboardedAt) continue;
+    const e = u.employeeId ? repo.employee(db, u.employeeId) : undefined;
+    const slug = u.displayName.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z]+/g, '.').replace(/^\.|\.$/g, '');
+    const phone = u.phone ?? e?.phone ?? `+39348${String(1000000 + ++n * 7919).slice(-7)}`;
+    const email = u.email ?? e?.email ?? `${slug || 'utente'}@workshift.example`;
+    if (e) repo.upsertEmployee(db, { ...e, phone: e.phone ?? phone, email: e.email ?? email, onboardedAt: e.onboardedAt ?? at });
+    repo.setUserContacts(db, u.id, phone, email, at);
+    n++;
+  }
+  return n;
 }
 
 export const demoAccountList = (db: Db): DemoAccount[] =>

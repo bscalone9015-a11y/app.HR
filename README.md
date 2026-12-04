@@ -118,7 +118,7 @@ Ogni mutazione scrive anche una riga in `audit_log` (azione, dettaglio, timestam
 Tutte le mutazioni rispondono con `{ ok, notice, result, state }`: `notice` è il messaggio per l'utente,
 `state` lo snapshot aggiornato. Gli errori rispondono con `{ ok: false, notice }` e lo stato HTTP adatto
 (400 dati non validi, 401 non autenticato, 403 non consentito, 404 non trovato, 409 conflitto,
-422 saldo insufficiente, 429 troppi tentativi). Tutte le rotte, tranne `health` e `auth/config|login`,
+422 saldo insufficiente, 429 troppi tentativi). Tutte le rotte, tranne `health`, `auth/config|login` e `auth/biometric/login-options|login`,
 richiedono la sessione.
 
 | Metodo | Percorso | Descrizione |
@@ -127,7 +127,12 @@ richiedono la sessione.
 | POST | `/api/auth/login` | `{ username, password }` → cookie di sessione |
 | POST | `/api/auth/logout` | Chiude la sessione |
 | GET | `/api/auth/me` | Utente corrente |
-| POST | `/api/onboarding` | Questionario iniziale `{ firstName, lastName, phone, email, profile?, newOperators? }` |
+| POST | `/api/auth/biometric/login-options` | Sfida monouso per l'accesso con Face ID / impronta |
+| POST | `/api/auth/biometric/login` | Firma della passkey `{ id, clientDataJSON, authenticatorData, signature }` → cookie di sessione |
+| GET | `/api/auth/biometric` | Dispositivi biometrici attivi dell'utente |
+| POST | `/api/auth/biometric/register-options` · `/register` | Attiva la passkey del dispositivo |
+| DELETE | `/api/auth/biometric` | Disattiva l'accesso biometrico |
+| POST | `/api/onboarding` | Questionario iniziale (solo account senza dati) `{ firstName, lastName, phone, email, profile?, department? }` |
 | GET | `/api/departments` | Organigramma (reparti, mansioni, postazioni) per il questionario |
 | POST | `/api/auth/password` | `{ currentPassword, newPassword }` |
 | GET | `/api/state` | Snapshot filtrato sul perimetro dell'utente |
@@ -146,7 +151,8 @@ richiedono la sessione.
 | GET | `/api/hr/export.csv?department=` | `buste_paga_kpi_hr.csv` |
 | GET | `/api/hr/export.json?department=` | `estrazione_dati_hr_paghe.json` |
 | GET / POST | `/api/users` | Elenco / creazione account (HR): `{ role, firstName, lastName, phone, email, department?, employeeId?, jobRole?, station?, username?, password }`; per il dipendente aggiorna il listone |
-| PATCH | `/api/users/:id` | `{ active?, password? }` (HR) |
+| PATCH | `/api/users/:id` | (HR) `{ active?, password?, firstName?, lastName?, phone?, email?, role?, department?, jobRole? }` |
+| DELETE | `/api/users/:id` | (HR) `{ removeFromRoster? }`: elimina l'account, per un dimissionario anche dal listone |
 | POST | `/api/notifications/read` | Segna come lette le notifiche del lavoratore |
 | POST | `/api/notifications/test-reminder` | Promemoria turno di prova (solo `DEMO_MODE`) |
 | POST | `/api/admin/reset` | Ricarica i dati demo (HR, solo `DEMO_MODE`) |
@@ -174,7 +180,20 @@ richiedono la sessione.
 - **Domande guidate**: questionario e creazione degli accessi mostrano una domanda alla volta (nome, cognome,
   cellulare con prefisso +39 già impostato, e-mail, reparto, mansione, abilitazioni); le risposte a scelta
   passano da sole alla domanda successiva e alla fine c'è il riepilogo.
-- **Questionario iniziale**: al primo accesso di ogni account (dopo l'installazione) l'app chiede, prima di tutto il resto:
+- **Account salvati**: un accesso creato dall'HR contiene già nome, contatti, reparto e mansione (per il dipendente il
+  **codice dipendente** viene generato in automatico): al primo login **non** si ripropone il questionario e il
+  lavoratore non può ricompilarlo. Le modifiche passano dall'HR, che può gestire tutti gli account da Utenti & Accessi:
+  **Modifica** (nome, cellulare, e-mail, ruolo tra caporeparto/capoturno/HR, reparto; per il dipendente il cambio di
+  reparto sposta anche il listone), reimposta password, disattiva/riattiva ed **Elimina** (per un dimissionario anche
+  l'uscita dal listone con turni, richieste e timbrature). Gli account demo sono già completi.
+- **Accesso con Face ID / impronta digitale**: dopo il primo accesso con password l'app propone di attivare lo sblocco
+  biometrico (anche dal menu utente › Face ID / impronta). Usa le passkey del dispositivo (WebAuthn, chiavi ES256):
+  il volto o l'impronta restano sul telefono, al server arriva solo una firma sulla sfida monouso, verificata con la
+  chiave pubblica registrata (sito, sfida, verifica utente e contatore anti-clonazione). Dalla schermata di accesso il
+  pulsante "Accedi con Face ID" apre direttamente l'app. Serve HTTPS (o localhost) sul dominio dell'app.
+- **Badge subito dopo il login**: il dipendente entra e vede per prima cosa il badge con il **codice dipendente** e il
+  **QR dinamico che si rinnova ogni 30 secondi** (tornello + totem macchina).
+- **Questionario iniziale** (solo account senza dati, es. creati con versioni precedenti):
   - a tutti: **telefono ed e-mail**, validati e salvati sull'account e nel listone;
   - al dipendente: conferma o correzione dei propri dati nel listone (nome, reparto, mansione, postazione,
     abilitazioni). Un cambio di reparto sposta anche le richieste aperte;
@@ -226,7 +245,9 @@ richiedono la sessione.
 | Rifiuto automatico 10% | Stesso utente → tocca uno dei giorni arancioni 2/2 (tra 5 e 7 giorni lavorativi) → Rifiutato (Auto 10%) |
 | Rifiuto per preavviso | Stesso utente → tocca il giorno lavorativo successivo → Permesso ROL → Rifiutato (Auto preavviso) |
 | Reparto piccolo | `emp-89441` Valentina Barbieri (QUALITA', 10 operatori, max 1) → collega in malattia fino a 3 giorni lavorativi da oggi → giorni pieni. MANUTENZIONE ha 8 operatori: ammesso comunque 1 assente |
-| Questionario | Primo accesso con qualsiasi account → contatti, poi dati del listone (dipendente) o "A quale reparto sei assegnato?" (`capo.presse`, `capoturno.presse`) |
+| Badge dopo il login | `emp-89421` → in cima il badge con codice `EMP-89421` e QR che si rinnova ogni 30 s |
+| Face ID / impronta | Su un telefono (HTTPS): accedi con password → "Attiva" nel riquadro Face ID → esci → "Accedi con Face ID" |
+| Gestione account | `hr.admin` › Utenti & Accessi → Modifica (ruolo, reparto, contatti) o Elimina → "Dimissionario" toglie anche dal listone |
 | Capoturno | `capoturno.presse` › Permessi & Giustificative: permessi in sola lettura, Ritardi da giustificare → Giustifica ritardo (Matteo Marino) |
 | Nuovo dipendente | `hr.admin` › Utenti & Accessi › Nuovo accesso → Dipendente → domande → compare nel listone del reparto scelto |
 | Scheda lavoratore | `capo.presse` › Listone Reparto → tocca un nome → modifica cellulare o e-mail |

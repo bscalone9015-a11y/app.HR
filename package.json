@@ -15,6 +15,7 @@
     "build:demo": "vite build -c vite.demo.config.ts && node scripts/inline-demo.mjs"
   },
   "dependencies": {
+    "@noble/curves": "1.8.1",
     "express": "4.21.2",
     "qrcode.react": "4.1.0",
     "react": "18.3.1",
@@ -23,7 +24,7 @@
     "zustand": "4.5.5"
   },
   "devDependencies": {
-    "@noble/hashes": "^1.6.1",
+    "@noble/hashes": "1.7.1",
     "@types/express": "4.17.21",
     "@types/node": "22.10.2",
     "@types/react": "18.3.12",

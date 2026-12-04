@@ -237,7 +237,31 @@ export const MIGRATIONS: string[] = [
   INSERT OR IGNORE INTO sessions SELECT * FROM sessions_v7;
   DROP TABLE sessions_v7;
   `,
+  // v8 — accesso biometrico (Face ID / impronta digitale) con passkey WebAuthn del dispositivo
+  `
+  CREATE TABLE biometric_credentials (
+    id           TEXT PRIMARY KEY,
+    user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    public_key   TEXT NOT NULL,
+    sign_count   INTEGER NOT NULL DEFAULT 0,
+    label        TEXT NOT NULL DEFAULT '',
+    created_at   TEXT NOT NULL,
+    last_used_at TEXT
+  );
+  CREATE INDEX idx_biometric_user ON biometric_credentials(user_id);
+  `,
 ];
+
+export interface BiometricCredential {
+  id: string;
+  userId: string;
+  /** Chiave pubblica P-256 (SPKI, base64url) */
+  publicKey: string;
+  signCount: number;
+  label: string;
+  createdAt: string;
+  lastUsedAt?: string;
+}
 
 export interface UserRecord {
   id: string;
@@ -532,7 +556,7 @@ export const repo = {
   isEmpty: (db: Db) => (db.prepare('SELECT COUNT(*) AS n FROM departments').get() as { n: number }).n === 0,
 
   wipe: (db: Db) =>
-    db.exec(`DELETE FROM notifications; DELETE FROM sessions; DELETE FROM users; DELETE FROM scans; DELETE FROM overtime_decisions; DELETE FROM shifts;
+    db.exec(`DELETE FROM notifications; DELETE FROM biometric_credentials; DELETE FROM sessions; DELETE FROM users; DELETE FROM scans; DELETE FROM overtime_decisions; DELETE FROM shifts;
              DELETE FROM attendance; DELETE FROM justifications; DELETE FROM leave_requests; DELETE FROM employees;
              DELETE FROM departments;`),
 
@@ -581,10 +605,50 @@ export const repo = {
       .get(tokenHash, now) as Row | undefined;
     return r ? toUser(r) : undefined;
   },
+  /** Contatti e nome dell'account (gestione HR) */
+  updateUserAccount: (db: Db, u: Pick<UserRecord, 'id' | 'displayName' | 'role' | 'phone' | 'email'> & { department?: string }) =>
+    db
+      .prepare('UPDATE users SET display_name = ?, role = ?, department = ?, phone = ?, email = ? WHERE id = ?')
+      .run(u.displayName, u.role, u.department ?? null, u.phone ?? null, u.email ?? null, u.id),
+  deleteUser: (db: Db, id: string) => db.prepare('DELETE FROM users WHERE id = ?').run(id),
+  /** Toglie il lavoratore dal listone con tutto il suo storico (dimissioni) */
+  deleteEmployee: (db: Db, id: string) => {
+    for (const t of ['notifications', 'scans', 'shifts', 'attendance', 'justifications', 'leave_requests'])
+      db.prepare(`DELETE FROM ${t} WHERE employee_id = ?`).run(id);
+    db.prepare("DELETE FROM overtime_decisions WHERE key LIKE ? ESCAPE '\\'").run(`${id.replace(/[\\%_]/g, (c) => `\\${c}`)}|%`);
+    db.prepare('DELETE FROM employees WHERE id = ?').run(id);
+  },
+
+  biometricCredentials: (db: Db, userId: string) =>
+    (db.prepare('SELECT * FROM biometric_credentials WHERE user_id = ? ORDER BY created_at').all(userId) as Row[]).map(toCredential),
+  biometricCredential: (db: Db, id: string) => {
+    const r = db.prepare('SELECT * FROM biometric_credentials WHERE id = ?').get(id) as Row | undefined;
+    return r ? toCredential(r) : undefined;
+  },
+  insertBiometricCredential: (db: Db, c: BiometricCredential) =>
+    db
+      .prepare('INSERT INTO biometric_credentials (id, user_id, public_key, sign_count, label, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(c.id, c.userId, c.publicKey, c.signCount, c.label, c.createdAt),
+  touchBiometricCredential: (db: Db, id: string, signCount: number, at: string) =>
+    db.prepare('UPDATE biometric_credentials SET sign_count = ?, last_used_at = ? WHERE id = ?').run(signCount, at, id),
+  deleteBiometricCredentials: (db: Db, userId: string) => db.prepare('DELETE FROM biometric_credentials WHERE user_id = ?').run(userId),
+
   deleteSession: (db: Db, tokenHash: string) => db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash),
   deleteUserSessions: (db: Db, userId: string) => db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId),
   purgeExpiredSessions: (db: Db, now: string) => db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(now),
 };
+
+function toCredential(r: Row): BiometricCredential {
+  return {
+    id: String(r.id),
+    userId: String(r.user_id),
+    publicKey: String(r.public_key),
+    signCount: Number(r.sign_count),
+    label: String(r.label),
+    createdAt: String(r.created_at),
+    lastUsedAt: r.last_used_at == null ? undefined : String(r.last_used_at),
+  };
+}
 
 function toUser(r: Row): UserRecord {
   return {

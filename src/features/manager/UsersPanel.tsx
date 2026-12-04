@@ -7,7 +7,7 @@ import { useApp } from '../../store/appStore';
 import { toast } from '../../store/toastStore';
 import { Badge, Button, Card, EmptyState, Field, inputCls, Modal, TableWrap, td, th } from '../../components/ui/primitives';
 import { formatDateTime } from '../../lib/dates';
-import { EMAIL_ERROR, isValidEmail, isValidPhone, joinName, PHONE_ERROR, splitName } from '../../domain/contacts';
+import { EMAIL_ERROR, isValidEmail, isValidPhone, joinName, PHONE_ERROR, PHONE_PREFIXES, splitName, splitPhone } from '../../domain/contacts';
 import { ChoiceAnswer, PhoneAnswer, QuestionFlow, Summary, TextAnswer, type Question } from '../../components/QuestionFlow';
 
 const ROLE_TONE = { DIPENDENTE: 'slate', CAPOTURNO: 'amber', CAPOREPARTO: 'blue', HR: 'violet' } as const;
@@ -22,6 +22,8 @@ export function UsersPanel() {
   const [q, setQ] = useState('');
   const [createOpen, setCreateOpen] = useState(false);
   const [resetFor, setResetFor] = useState<UserAccount | null>(null);
+  const [editFor, setEditFor] = useState<UserAccount | null>(null);
+  const [deleteFor, setDeleteFor] = useState<UserAccount | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -34,7 +36,6 @@ export function UsersPanel() {
     void load();
   }, [load]);
 
-  const nameOf = (id?: string) => employees.find((e) => e.id === id)?.name;
   const shown = useMemo(
     () =>
       (users ?? []).filter(
@@ -85,15 +86,22 @@ export function UsersPanel() {
                   )}
                 </td>
                 <td className={td}><Badge tone={ROLE_TONE[u.role]}>{ROLE_LABEL[u.role]}</Badge></td>
-                <td className={`${td} text-xs`}>{u.role === 'HR' ? 'Tutti i reparti' : isDeptLead(u.role) ? u.department : nameOf(u.employeeId) ?? '—'}</td>
+                <td className={`${td} text-xs`}>
+                  {u.role === 'HR' ? 'Tutti i reparti' : isDeptLead(u.role) ? u.department : (() => {
+                    const e = employees.find((x) => x.id === u.employeeId);
+                    return e ? <><span className="font-mono">{e.code}</span> · {e.department}</> : '—';
+                  })()}
+                </td>
                 <td className={td}>{u.active ? <Badge tone="green">Attivo</Badge> : <Badge tone="red">Disattivato</Badge>}</td>
                 <td className={`${td} text-xs text-slate-500`}>{formatDateTime(u.createdAt)}</td>
                 <td className={`${td} text-right`}>
                   <div className="flex justify-end gap-1.5">
+                    <Button size="sm" onClick={() => setEditFor(u)} data-testid={`edit-user-${u.username}`}>Modifica</Button>
                     <Button size="sm" variant="secondary" onClick={() => setResetFor(u)}>Reimposta password</Button>
                     <Button size="sm" variant={u.active ? 'danger' : 'success'} disabled={u.id === me?.id} onClick={() => void toggle(u)}>
                       {u.active ? 'Disattiva' : 'Riattiva'}
                     </Button>
+                    <Button size="sm" variant="danger" disabled={u.id === me?.id} onClick={() => setDeleteFor(u)} data-testid={`delete-user-${u.username}`}>Elimina</Button>
                   </div>
                 </td>
               </tr>
@@ -103,6 +111,8 @@ export function UsersPanel() {
       )}
       <CreateUserModal open={createOpen} onClose={() => setCreateOpen(false)} onCreated={() => void load()} candidates={withoutAccount} />
       <ResetPasswordModal user={resetFor} onClose={() => setResetFor(null)} />
+      <EditUserModal user={editFor} isMe={editFor?.id === me?.id} onClose={() => setEditFor(null)} onSaved={() => void load()} />
+      <DeleteUserModal user={deleteFor} onClose={() => setDeleteFor(null)} onDeleted={() => void load()} />
     </Card>
   );
 }
@@ -227,7 +237,7 @@ function CreateUserModal({ open, onClose, onCreated, candidates }: { open: boole
     {
       id: 'credentials',
       title: 'Credenziali di accesso',
-      hint: "Comunica nome utente e password iniziale: al primo accesso l'utente completa il questionario",
+      hint: "Comunica nome utente e password iniziale: l'account è già completo, al primo accesso nessun questionario",
       valid: /^[a-z0-9._-]{3,40}$/.test(effectiveUsername) && password.length >= 8,
       error: 'Nome utente di 3-40 caratteri (lettere minuscole, numeri, punto, trattino) e password di almeno 8 caratteri.',
       render: () => (
@@ -315,6 +325,157 @@ function ResetPasswordModal({ user, onClose }: { user: UserAccount | null; onClo
     <Modal open={user !== null} onClose={onClose} title={`Reimposta password — ${user?.username ?? ''}`} footer={<><Button variant="secondary" onClick={onClose}>Annulla</Button><Button onClick={() => void save()} disabled={password.length < 8}>Reimposta</Button></>}>
       <p className="text-sm text-slate-600 dark:text-slate-400">Le sessioni aperte di {user?.displayName} verranno chiuse.</p>
       <Field label="Nuova password" hint="Almeno 8 caratteri">{(id) => <input id={id} type="password" autoComplete="new-password" className={inputCls} value={password} onChange={(e) => setPassword(e.target.value)} />}</Field>
+    </Modal>
+  );
+}
+
+/** HR: modifica di un account — dati personali, ruolo, reparto (per il dipendente sposta anche il listone) */
+function EditUserModal({ user, isMe, onClose, onSaved }: { user: UserAccount | null; isMe: boolean; onClose: () => void; onSaved: () => void }) {
+  const run = useApp((s) => s.run);
+  const departments = useApp((s) => s.departments);
+  const employees = useApp((s) => s.employees);
+  const employee = employees.find((e) => e.id === user?.employeeId);
+  const [firstName, setFirstName] = useState('');
+  const [lastName, setLastName] = useState('');
+  const [prefix, setPrefix] = useState('+39');
+  const [number, setNumber] = useState('');
+  const [email, setEmail] = useState('');
+  const [role, setRole] = useState<Role>('HR');
+  const [department, setDepartment] = useState<DepartmentId | ''>('');
+  const [jobRole, setJobRole] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!user) return;
+    const n = splitName(employee?.name ?? user.displayName);
+    const p = splitPhone(user.phone ?? employee?.phone);
+    setFirstName(n.firstName); setLastName(n.lastName); setPrefix(p.prefix); setNumber(p.number);
+    setEmail(user.email ?? employee?.email ?? ''); setRole(user.role);
+    setDepartment(employee?.department ?? user.department ?? ''); setJobRole(employee?.role ?? '');
+  }, [user, employee]);
+
+  if (!user) return null;
+  const isEmployee = user.role === 'DIPENDENTE';
+  const dept = departments.find((d) => d.id === department);
+  const jobRoles = dept ? (employee && employee.department === dept.id && !dept.roles.includes(employee.role) ? [employee.role, ...dept.roles] : dept.roles) : [];
+  const phone = `${prefix}${number.replace(/\s/g, '')}`;
+  const needsDept = isEmployee || isDeptLead(role);
+  const valid = firstName.trim() && lastName.trim() && isValidPhone(phone) && isValidEmail(email) && (!needsDept || department) && (!isEmployee || jobRoles.includes(jobRole));
+
+  const save = async () => {
+    setBusy(true);
+    const ok = await run(() =>
+      api.updateUser(user.id, {
+        firstName,
+        lastName,
+        phone,
+        email: email.trim(),
+        role: isEmployee ? undefined : role,
+        department: needsDept && department ? department : undefined,
+        jobRole: isEmployee ? jobRole : undefined,
+      }),
+    );
+    setBusy(false);
+    if (ok) {
+      onSaved();
+      onClose();
+    }
+  };
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={`Modifica account — ${user.username}`}
+      footer={<><Button variant="secondary" onClick={onClose}>Annulla</Button><Button onClick={() => void save()} disabled={!valid || busy} data-testid="save-user">{busy ? 'Salvataggio…' : 'Salva'}</Button></>}
+    >
+      <div className="grid grid-cols-2 gap-3" data-testid="edit-user">
+        <Field label="Nome">{(id) => <input id={id} name="edit-first" className={inputCls} value={firstName} onChange={(e) => setFirstName(e.target.value)} />}</Field>
+        <Field label="Cognome">{(id) => <input id={id} name="edit-last" className={inputCls} value={lastName} onChange={(e) => setLastName(e.target.value)} />}</Field>
+      </div>
+      <Field label="Cellulare">
+        {(id) => (
+          <div className="flex gap-2">
+            <select aria-label="Prefisso" className={`${inputCls.replace('block w-full', 'block')} w-24 shrink-0`} value={prefix} onChange={(e) => setPrefix(e.target.value)}>
+              {PHONE_PREFIXES.map((p) => <option key={p}>{p}</option>)}
+            </select>
+            <input id={id} type="tel" inputMode="tel" className={`${inputCls} min-w-0 flex-1`} value={number} onChange={(e) => setNumber(e.target.value.replace(/[^\d\s]/g, ''))} />
+          </div>
+        )}
+      </Field>
+      <Field label="E-mail">{(id) => <input id={id} type="email" className={inputCls} value={email} onChange={(e) => setEmail(e.target.value)} />}</Field>
+      {!isEmployee && (
+        <Field label="Ruolo" hint={isMe ? 'Non puoi cambiare il tuo ruolo' : 'Il dipendente resta dipendente: per lui crea un nuovo accesso'}>
+          {(id) => (
+            <select id={id} name="edit-role" className={inputCls} value={role} disabled={isMe} onChange={(e) => setRole(e.target.value as Role)}>
+              {(['CAPOTURNO', 'CAPOREPARTO', 'HR'] as const).map((r) => <option key={r} value={r}>{ROLE_LABEL[r]}</option>)}
+            </select>
+          )}
+        </Field>
+      )}
+      {needsDept && (
+        <Field label="Reparto" hint={isEmployee ? 'Cambiando reparto il lavoratore viene spostato nel listone, con le richieste aperte' : undefined}>
+          {(id) => (
+            <select id={id} name="edit-department" className={inputCls} value={department} onChange={(e) => { setDepartment(e.target.value as DepartmentId); if (isEmployee) setJobRole(''); }}>
+              <option value="" disabled>Seleziona…</option>
+              {departments.map((d) => <option key={d.id} value={d.id}>{d.id}</option>)}
+            </select>
+          )}
+        </Field>
+      )}
+      {isEmployee && (
+        <Field label="Mansione">
+          {(id) => (
+            <select id={id} name="edit-jobrole" className={inputCls} value={jobRole} onChange={(e) => setJobRole(e.target.value)}>
+              <option value="" disabled>Seleziona…</option>
+              {jobRoles.map((r) => <option key={r}>{r}</option>)}
+            </select>
+          )}
+        </Field>
+      )}
+      {employee && <p className="text-xs text-slate-500">Codice dipendente <span className="font-mono">{employee.code}</span> · non modificabile</p>}
+    </Modal>
+  );
+}
+
+/** HR: eliminazione di un account; per un dimissionario anche l'uscita dal listone */
+function DeleteUserModal({ user, onClose, onDeleted }: { user: UserAccount | null; onClose: () => void; onDeleted: () => void }) {
+  const run = useApp((s) => s.run);
+  const employees = useApp((s) => s.employees);
+  const [roster, setRoster] = useState(true);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => setRoster(true), [user]);
+  if (!user) return null;
+  const employee = employees.find((e) => e.id === user.employeeId);
+  const remove = async () => {
+    setBusy(true);
+    const ok = await run(() => api.deleteUser(user.id, { removeFromRoster: !!employee && roster }));
+    setBusy(false);
+    if (ok) {
+      onDeleted();
+      onClose();
+    }
+  };
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title="Elimina account"
+      footer={<><Button variant="secondary" onClick={onClose}>Annulla</Button><Button variant="danger" onClick={() => void remove()} disabled={busy} data-testid="confirm-delete-user">{busy ? 'Eliminazione…' : 'Elimina definitivamente'}</Button></>}
+    >
+      <p className="text-sm">
+        Eliminare l'account <strong>{user.displayName}</strong> (<span className="font-mono">{user.username}</span>, {ROLE_LABEL[user.role]})? Non potrà più accedere,
+        nemmeno con Face ID / impronta.
+      </p>
+      {employee && (
+        <label className="flex items-start gap-2 rounded-xl bg-rose-50 px-3 py-2 text-sm text-rose-900 dark:bg-rose-950/40 dark:text-rose-200">
+          <input type="checkbox" className="mt-0.5" checked={roster} onChange={(e) => setRoster(e.target.checked)} data-testid="delete-from-roster" />
+          <span>
+            Dimissionario: togli anche <strong>{employee.name}</strong> ({employee.code}) dal listone {employee.department}, con turni, richieste e timbrature.
+          </span>
+        </label>
+      )}
+      <p className="text-xs text-slate-500">L'operazione resta nel registro attività.</p>
     </Modal>
   );
 }

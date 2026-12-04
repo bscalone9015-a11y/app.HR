@@ -1,7 +1,12 @@
 // Client HTTP tipizzato verso le API del server WorkShift Pro
 import type {
   AuthConfig,
+  BiometricDevice,
+  BiometricLoginInput,
+  BiometricRegisterInput,
+  BiometricRegisterOptions,
   ChangePasswordInput,
+  DeleteUserInput,
   CreateUserInput,
   DecisionInput,
   LoginInput,
@@ -75,6 +80,14 @@ export const api = {
   users: () => request<UserAccount[]>('GET', '/users'),
   createUser: (b: CreateUserInput): Mut => request('POST', '/users', b),
   updateUser: (id: string, b: UpdateUserInput): Mut => request('PATCH', `/users/${enc(id)}`, b),
+  deleteUser: (id: string, b: DeleteUserInput): Mut => request('DELETE', `/users/${enc(id)}`, b),
+  // Face ID / impronta digitale
+  biometricDevices: () => request<BiometricDevice[]>('GET', '/auth/biometric'),
+  biometricRegisterOptions: () => request<BiometricRegisterOptions>('POST', '/auth/biometric/register-options', {}),
+  biometricRegister: (b: BiometricRegisterInput): Mut => request('POST', '/auth/biometric/register', b),
+  biometricRemove: (): Mut => request('DELETE', '/auth/biometric', {}),
+  biometricLoginOptions: () => request<{ challenge: string }>('POST', '/auth/biometric/login-options', {}),
+  biometricLogin: (b: BiometricLoginInput) => request<MeResponse>('POST', '/auth/biometric/login', b, { silent401: true }),
 
   state: () => request<Snapshot>('GET', '/state'),
   departments: () => request<Department[]>('GET', '/departments'),

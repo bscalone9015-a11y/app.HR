@@ -6,6 +6,11 @@ import type { Server } from 'node:http';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { AuthConfig, MeResponse, MutationResponse, Snapshot, UserAccount } from '../src/domain/api';
 import type { Justification } from '../src/domain/types';
+import { p256 } from '@noble/curves/p256';
+import { sha256 } from '@noble/hashes/sha256';
+import { toB64url, verifyRegistration } from './biometric';
+
+const fromHex = (h: string) => Uint8Array.from(h.match(/../g)!.map((x) => parseInt(x, 16)));
 import { createRequire } from 'node:module';
 import { buildSeed } from '../src/domain/seed';
 import { detectOvertime } from '../src/domain/rules';
@@ -341,7 +346,7 @@ describe('ruolo HR', () => {
     });
     expect(created.status).toBe(201);
     const user = created.body.result as UserAccount;
-    expect(user).toMatchObject({ username: 'capo.turno2', displayName: 'Secondo Capo', role: 'CAPOREPARTO', active: true, phone: '+393331234567', email: 'capo.turno2@azienda.it', onboarded: false });
+    expect(user).toMatchObject({ username: 'capo.turno2', displayName: 'Secondo Capo', role: 'CAPOREPARTO', active: true, phone: '+393331234567', email: 'capo.turno2@azienda.it', onboarded: true });
     expect(JSON.stringify(created.body)).not.toMatch(/scrypt/);
     const capo2 = await as('capo.turno2', 'PasswordSicura1');
     expect((await capo2.state()).departments.map((d) => d.id)).toEqual(['PRESSE HF+TAGLIO']);
@@ -395,7 +400,7 @@ describe('ruolo HR', () => {
     expect(created.body.state.stats.absenteeism.MANUTENZIONE?.total).toBe(before.filter((e) => e.department === 'MANUTENZIONE').length + 1);
     // il nuovo dipendente entra e trova il questionario
     const giulia = await as(account.username, 'PasswordSicura1');
-    expect((await giulia.call<MeResponse>('GET', '/auth/me')).body.user).toMatchObject({ onboarded: false, employeeId: worker?.id });
+    expect((await giulia.call<MeResponse>('GET', '/auth/me')).body.user).toMatchObject({ onboarded: true, employeeId: worker?.id });
     expect((await (await as('capo.manutenzione')).state()).employees.some((e) => e.id === worker?.id)).toBe(true);
   });
 
@@ -422,6 +427,150 @@ describe('ruolo HR', () => {
     const cookie = res.headers.get('set-cookie')?.split(';')[0];
     const again = client(cookie);
     expect((await again.state()).requests.some((r) => r.notes === 'test')).toBe(false);
+  });
+});
+
+// ============================================================================
+describe('gestione account HR', () => {
+  it('un account creato dall\'HR è già salvato: al login niente questionario', async () => {
+    const hr = await as('hr.admin');
+    const res = await hr.call<MutationResponse<UserAccount>>('POST', '/users', {
+      role: 'DIPENDENTE', firstName: 'Nuovo', lastName: 'Assunto', phone: '+39 333 111 2222', email: 'nuovo@azienda.it',
+      department: 'OFFICE', jobRole: 'Buyer', password: 'PasswordSicura1',
+    });
+    expect(res.status, JSON.stringify(res.body)).toBe(201);
+    const emp = await as(res.body.result!.username, 'PasswordSicura1');
+    const me = (await emp.call<MeResponse>('GET', '/auth/me')).body.user;
+    expect(me.onboarded).toBe(true);
+    // il questionario non si ripropone: i dati li cambia l'HR
+    expect((await emp.call('POST', '/onboarding', { firstName: 'A', lastName: 'B', phone: '+39 333 111 2222', email: 'a@b.it', profile: { department: 'OFFICE', role: 'Buyer', certs: [] } })).status).toBe(409);
+    // codice dipendente creato in automatico
+    const st = await emp.state();
+    expect(employee(st, me.employeeId!).code).toMatch(/^EMP-\d+$/);
+    // anche gli account demo sono già completi
+    expect((await (await as('capo.presse')).call<MeResponse>('GET', '/auth/me')).body.user.onboarded).toBe(true);
+  });
+
+  it('modifica dati, ruolo e reparto di qualsiasi account', async () => {
+    const hr = await as('hr.admin');
+    const users = (await hr.call<UserAccount[]>('GET', '/users')).body;
+    const capo = users.find((u) => u.username === 'capo.presse')!;
+    const r = await hr.call<MutationResponse<UserAccount>>('PATCH', `/users/${capo.id}`, { firstName: 'Paola', lastName: 'Neri', phone: '+39 340 000 1111', role: 'CAPOTURNO', department: 'OFFICE' });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    expect(r.body.result).toMatchObject({ displayName: 'Paola Neri', role: 'CAPOTURNO', department: 'OFFICE', phone: '+393400001111' });
+    // dipendente: cambio reparto sposta il listone
+    const rossi = users.find((u) => u.username === 'emp-89421')!;
+    expect((await hr.call('PATCH', `/users/${rossi.id}`, { department: 'OFFICE', jobRole: 'Astronauta' })).status).toBe(400);
+    const moved = await hr.call('PATCH', `/users/${rossi.id}`, { department: 'OFFICE', jobRole: 'Buyer' });
+    expect(moved.status, JSON.stringify(moved.body)).toBe(200);
+    expect(employee(moved.body.state, 'emp-89421')).toMatchObject({ department: 'OFFICE', role: 'Buyer', station: '' });
+    // il dipendente resta dipendente; nessuno cambia il proprio ruolo
+    expect((await hr.call('PATCH', `/users/${rossi.id}`, { role: 'HR' })).status).toBe(409);
+    const me = users.find((u) => u.username === 'hr.admin')!;
+    expect((await hr.call('PATCH', `/users/${me.id}`, { role: 'CAPOREPARTO', department: 'OFFICE' })).status).toBe(409);
+    // solo l'HR
+    const capoLaser = await as('capo.laser');
+    expect((await capoLaser.call('PATCH', `/users/${rossi.id}`, { firstName: 'X', lastName: 'Y' })).status).toBe(403);
+  });
+
+  it('elimina un dimissionario: account e, a scelta, listone', async () => {
+    const hr = await as('hr.admin');
+    const users = (await hr.call<UserAccount[]>('GET', '/users')).body;
+    const target = users.find((u) => u.username === 'emp-89422')!;
+    expect((await (await as('capo.presse')).call('DELETE', `/users/${target.id}`, {})).status).toBe(403);
+    const del = await hr.call('DELETE', `/users/${target.id}`, { removeFromRoster: true });
+    expect(del.status, JSON.stringify(del.body)).toBe(200);
+    expect(del.body.notice?.message).toMatch(/tolto dal listone/);
+    expect(del.body.state.employees.some((e) => e.id === 'emp-89422')).toBe(false);
+    expect(del.body.state.requests.some((r) => r.employeeId === 'emp-89422')).toBe(false);
+    expect((await anon().call('POST', '/auth/login', { username: 'emp-89422', password: DEMO_PASSWORD })).status).toBe(401);
+    // senza listone: il lavoratore resta, senza accesso
+    const capo = users.find((u) => u.username === 'capoturno.office')!;
+    expect((await hr.call('DELETE', `/users/${capo.id}`, {})).status).toBe(200);
+    const me = users.find((u) => u.username === 'hr.admin')!;
+    expect((await hr.call('DELETE', `/users/${me.id}`, {})).status).toBe(409);
+  });
+});
+
+// ============================================================================
+describe('accesso biometrico (Face ID / impronta)', () => {
+  /** Autenticatore software: come la passkey di un telefono, con verifica utente */
+  const device = () => {
+    const priv = p256.utils.randomPrivateKey();
+    const point = p256.getPublicKey(priv, false);
+    // SPKI P-256: intestazione fissa + punto non compresso
+    const spki = new Uint8Array([...fromHex('3059301306072a8648ce3d020106082a8648ce3d030107034200'), ...point]);
+    let counter = 0;
+    const host = new URL(base).host;
+    const authData = (bump = true) => {
+      if (bump) counter++;
+      const rp = sha256(new TextEncoder().encode(new URL(base).hostname));
+      return new Uint8Array([...rp, 0x05, (counter >>> 24) & 255, (counter >>> 16) & 255, (counter >>> 8) & 255, counter & 255]);
+    };
+    const client = (type: string, challenge: string, origin = `http://${host}`) => new TextEncoder().encode(JSON.stringify({ type, challenge, origin }));
+    return {
+      id: toB64url(sha256(point)),
+      register: (challenge: string) => ({ publicKey: toB64url(spki), clientDataJSON: toB64url(client('webauthn.create', challenge)), authenticatorData: toB64url(authData(false)), label: 'iPhone' }),
+      sign: (challenge: string, opts: { origin?: string; counter?: number } = {}) => {
+        if (opts.counter !== undefined) counter = opts.counter - 1;
+        const ad = authData();
+        const cd = client('webauthn.get', challenge, opts.origin);
+        const sig = p256.sign(sha256(new Uint8Array([...ad, ...sha256(cd)])), priv).toDERRawBytes();
+        return { clientDataJSON: toB64url(cd), authenticatorData: toB64url(ad), signature: toB64url(sig) };
+      },
+    };
+  };
+
+  it('attiva la passkey e accede senza password', async () => {
+    const emp = await as('emp-89421');
+    const phone = device();
+    const opts = (await emp.call<{ challenge: string; excludeCredentials: string[] }>('POST', '/auth/biometric/register-options', {})).body;
+    const reg = await emp.call('POST', '/auth/biometric/register', { id: phone.id, ...phone.register(opts.challenge) });
+    expect(reg.status, JSON.stringify(reg.body)).toBe(201);
+    expect((await emp.call<unknown[]>('GET', '/auth/biometric')).body).toHaveLength(1);
+
+    const { challenge } = (await anon().call<{ challenge: string }>('POST', '/auth/biometric/login-options', {})).body;
+    const login = await anon().call<MeResponse>('POST', '/auth/biometric/login', { id: phone.id, ...phone.sign(challenge) });
+    expect(login.status, JSON.stringify(login.body)).toBe(200);
+    expect(login.body.user).toMatchObject({ username: 'emp-89421', onboarded: true });
+    const cookie = login.headers.get('set-cookie')?.split(';')[0];
+    expect((await client(cookie).call<MeResponse>('GET', '/auth/me')).body.user.username).toBe('emp-89421');
+
+    // la stessa sfida non si riusa
+    expect((await anon().call('POST', '/auth/biometric/login', { id: phone.id, ...phone.sign(challenge) })).status).toBe(401);
+    // origine diversa, firma alterata, contatore che torna indietro: rifiutati
+    const c2 = (await anon().call<{ challenge: string }>('POST', '/auth/biometric/login-options', {})).body.challenge;
+    expect((await anon().call('POST', '/auth/biometric/login', { id: phone.id, ...phone.sign(c2, { origin: 'https://evil.example' }) })).status).toBe(401);
+    const c3 = (await anon().call<{ challenge: string }>('POST', '/auth/biometric/login-options', {})).body.challenge;
+    const forged = { ...phone.sign(c3), signature: phone.sign(c3).signature.replace(/^.{4}/, 'AAAA') };
+    expect((await anon().call('POST', '/auth/biometric/login', { id: phone.id, ...forged })).status).toBe(401);
+    const c4 = (await anon().call<{ challenge: string }>('POST', '/auth/biometric/login-options', {})).body.challenge;
+    expect((await anon().call('POST', '/auth/biometric/login', { id: phone.id, ...phone.sign(c4, { counter: 1 }) })).status).toBe(401);
+  });
+
+  it('un account eliminato o disattivato non entra più con la biometria', async () => {
+    const emp = await as('emp-89425');
+    const phone = device();
+    const opts = (await emp.call<{ challenge: string }>('POST', '/auth/biometric/register-options', {})).body;
+    expect((await emp.call('POST', '/auth/biometric/register', { id: phone.id, ...phone.register(opts.challenge) })).status).toBe(201);
+    const hr = await as('hr.admin');
+    const u = (await hr.call<UserAccount[]>('GET', '/users')).body.find((x) => x.username === 'emp-89425')!;
+    await hr.call('PATCH', `/users/${u.id}`, { active: false });
+    const c = (await anon().call<{ challenge: string }>('POST', '/auth/biometric/login-options', {})).body.challenge;
+    expect((await anon().call('POST', '/auth/biometric/login', { id: phone.id, ...phone.sign(c) })).status).toBe(401);
+    await hr.call('DELETE', `/users/${u.id}`, {});
+    const c2 = (await anon().call<{ challenge: string }>('POST', '/auth/biometric/login-options', {})).body.challenge;
+    const r = await anon().call('POST', '/auth/biometric/login', { id: phone.id, ...phone.sign(c2) });
+    expect(r.status).toBe(401);
+    expect(r.body.notice?.title).toBe('Dispositivo non riconosciuto');
+  });
+
+  it('rifiuta una passkey senza verifica biometrica (flag UV)', () => {
+    const challenge = 'abc';
+    const host = 'app.example';
+    const authData = new Uint8Array([...sha256(new TextEncoder().encode('app.example')), 0x01, 0, 0, 0, 0]);
+    const cd = toB64url(new TextEncoder().encode(JSON.stringify({ type: 'webauthn.create', challenge, origin: 'https://app.example' })));
+    expect(() => verifyRegistration({ publicKey: 'AA', clientDataJSON: cd, authenticatorData: toB64url(authData) }, { challenge, host })).toThrow(/Face ID o impronta/);
   });
 });
 
@@ -580,6 +729,10 @@ describe('regole di business', () => {
 
 // ============================================================================
 describe('questionario iniziale', () => {
+  // account di versioni precedenti, senza dati: il questionario serve solo a loro
+  beforeEach(() => {
+    db.exec('UPDATE users SET onboarded_at = NULL; UPDATE employees SET onboarded_at = NULL');
+  });
 
   const contacts = { firstName: 'Alessandro', lastName: 'Rossi', phone: '+39 333 765 4321', email: 'a.rossi@example.com' };
   const profile = { department: 'PRESSE HF+TAGLIO', role: 'Operatore Pressa Taglio', certs: ['Carrellista'] };
@@ -649,7 +802,7 @@ describe('questionario iniziale', () => {
     expect(st.departments.find((d) => d.id === 'WELDING LINE')?.lead).not.toBe('Sara Fontana');
   });
 
-  it("l'HR inserisce solo i contatti; i nuovi account partono da compilare", async () => {
+  it("l'HR inserisce solo i contatti", async () => {
     const hr = await as('hr.admin');
     const ok = await hr.call<MutationResponse<MeResponse['user']>>('POST', '/onboarding', { firstName: 'Ufficio', lastName: 'Personale', phone: '+41 79 123 45 67', email: 'hr@example.com', });
     expect(ok.status).toBe(200);
@@ -692,7 +845,7 @@ describe('infrastruttura', () => {
       first.close();
       const second = openDatabase(path);
       expect((second.prepare('SELECT COUNT(*) AS n FROM users').get() as { n: number }).n).toBeGreaterThan(25);
-      expect((second.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(7);
+      expect((second.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(8);
       second.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -713,7 +866,7 @@ describe('infrastruttura', () => {
         INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES ('t1', 'u1', '2026-12-01', '2099-01-01');`);
       old.close();
       const migrated = openDatabase(path);
-      expect((migrated.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(7);
+      expect((migrated.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(8);
       expect(repo.requests(migrated).map((r) => [r.id, r.status])).toEqual([['r1', 'Rifiutato (Auto 10%)']]);
       // v6: mansione rinominata in reparti e listone
       expect(repo.departments(migrated)[0]).toEqual({ id: 'OFFICE', lead: 'Lead', roles: ['Operatore Pressa Taglio', 'Altro'], stations: [] });
