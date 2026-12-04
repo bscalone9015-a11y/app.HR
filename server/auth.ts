@@ -7,7 +7,7 @@
 import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
 import type { Request, Response } from 'express';
 import type { Snapshot } from '../src/domain/api';
-import { canAccessDepartment, type SessionUser } from '../src/domain/permissions';
+import { canAccessDepartment, isDeptLead, type SessionUser } from '../src/domain/permissions';
 import { departmentAbsenteeism, departmentCalendar } from '../src/domain/rules';
 import { addDays, addMonths } from '../src/lib/dates';
 import type { AppNotification, DepartmentId, Employee } from '../src/domain/types';
@@ -115,6 +115,16 @@ export class LoginLimiter {
 }
 
 // ------------------------------------------------------------------ account demo
+/** Capoturno demo, uno per reparto */
+const SHIFT_LEADS: Record<DepartmentId, string> = {
+  'PRESSE HF+TAGLIO': 'Paolo Ferri',
+  'LASER CUTTING+ SHOT BLASTING': 'Sara Fontana',
+  "QUALITA'": 'Matteo Rinaldi',
+  MANUTENZIONE: 'Luca Barbieri',
+  'WELDING LINE': 'Andrea Galli',
+  OFFICE: 'Chiara Moretti',
+};
+
 const DEPT_SLUG: Record<DepartmentId, string> = {
   'PRESSE HF+TAGLIO': 'presse',
   'LASER CUTTING+ SHOT BLASTING': 'laser',
@@ -131,7 +141,7 @@ export interface DemoAccount {
   detail: string;
 }
 
-/** Crea un account per ogni lavoratore, un caporeparto per reparto e un account HR (password condivisa demo) */
+/** Crea un account per ogni lavoratore, un caporeparto e un capoturno per reparto e un account HR (password condivisa demo) */
 export function seedDemoUsers(db: Db, now: Date): DemoAccount[] {
   const hash = hashPassword(DEMO_PASSWORD); // un solo hash: è un ambiente demo
   const createdAt = now.toISOString();
@@ -141,8 +151,10 @@ export function seedDemoUsers(db: Db, now: Date): DemoAccount[] {
     accounts.push({ username: u.username, role: u.role, displayName: u.displayName, detail });
   };
   add({ id: 'u-hr-admin', username: 'hr.admin', displayName: 'Ufficio HR', role: 'HR' }, 'Accesso completo');
-  for (const d of repo.departments(db))
+  for (const d of repo.departments(db)) {
     add({ id: `u-capo-${DEPT_SLUG[d.id]}`, username: `capo.${DEPT_SLUG[d.id]}`, displayName: d.lead, role: 'CAPOREPARTO', department: d.id }, d.id);
+    add({ id: `u-capoturno-${DEPT_SLUG[d.id]}`, username: `capoturno.${DEPT_SLUG[d.id]}`, displayName: SHIFT_LEADS[d.id], role: 'CAPOTURNO', department: d.id }, d.id);
+  }
   for (const e of repo.employees(db))
     add({ id: `u-${e.id}`, username: e.code.toLowerCase(), displayName: e.name, role: 'DIPENDENTE', employeeId: e.id }, `${e.name} · ${e.department}`);
   return accounts;
@@ -156,7 +168,7 @@ export const demoAccountList = (db: Db): DemoAccount[] =>
       username: u.username,
       role: u.role,
       displayName: u.displayName,
-      detail: u.role === 'HR' ? 'Accesso completo' : u.role === 'CAPOREPARTO' ? (u.department ?? '') : u.displayName,
+      detail: u.role === 'HR' ? 'Accesso completo' : isDeptLead(u.role) ? (u.department ?? '') : u.displayName,
     }));
 
 /** Crea l'amministratore HR iniziale (installazioni reali, database vuoto) */

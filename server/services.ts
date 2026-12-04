@@ -5,7 +5,7 @@
 // ---------------------------------------------------------------------------
 import { randomUUID } from 'node:crypto';
 import { BALANCE_FOR_LEAVE, REMINDER_MINUTES, SHIFTS } from '../src/domain/constants';
-import { can, canAccessDepartment, canActOnEmployee, type Capability, type SessionUser } from '../src/domain/permissions';
+import { can, canAccessDepartment, canActOnEmployee, isDeptLead, type Capability, type SessionUser } from '../src/domain/permissions';
 import {
   absenceStart,
   checkAbsenceThreshold,
@@ -98,6 +98,19 @@ export function createServices(db: Db, clock: Clock) {
     if (!can(actor, cap)) throw forbidden();
   };
   /** Notifica al lavoratore (centro notifiche dell'app) */
+  /**
+   * Sana la timbratura dopo l'approvazione: per mancata uscita/ingresso registra l'orario dichiarato;
+   * per un ritardo l'ingresso resta quello del tornello, viene solo giustificato.
+   */
+  const sanateAttendance = (j: Justification) => {
+    if (j.anomaly === 'Ritardo') return;
+    const rec: AttendanceRecord = repo.attendanceRecord(db, j.employeeId, j.date) ?? { employeeId: j.employeeId, date: j.date };
+    repo.upsertAttendance(db, {
+      ...rec,
+      ...(j.anomaly === 'Mancata Uscita' ? { turnstileOut: j.actualTime } : { turnstileIn: j.actualTime }),
+      justified: true,
+    });
+  };
   const notify = (employeeId: string, kind: NotificationKind, title: string, message: string, dedupeKey?: string) =>
     repo.insertNotification(db, { id: uid('ntf'), employeeId, kind, title, message, createdAt: nowIso() }, dedupeKey);
 
@@ -266,6 +279,8 @@ export function createServices(db: Db, clock: Clock) {
           .justifications(db)
           .find((j) => j.employeeId === employee.id && j.date === input.date && j.anomaly === input.anomaly && j.status !== 'Rifiutato');
         if (dup) throw new AppError(409, 'Giustificativa già inviata', `Stato: ${dup.status}.`);
+        // giustificata direttamente dal caporeparto/capoturno del reparto: approvata subito
+        const byLead = actor.employeeId !== employee.id && can(actor, 'justification.decide');
         const j: Justification = {
           id: uid('just'),
           employeeId: employee.id,
@@ -279,8 +294,16 @@ export function createServices(db: Db, clock: Clock) {
           createdAt: nowIso(),
         };
         repo.insertJustification(db, j);
-        repo.audit(db, 'justification.submitted', { id: j.id }, j.createdAt, actor.id);
-        return { result: j, notice: { kind: 'success', title: 'Giustificativa inviata', message: 'Il caporeparto riceverà la richiesta di sanatoria.' } };
+        repo.audit(db, 'justification.submitted', { id: j.id, byLead }, j.createdAt, actor.id);
+        if (byLead) {
+          sanateAttendance(j);
+          repo.decideJustification(db, j.id, 'Approvato', j.createdAt);
+          return {
+            result: repo.justification(db, j.id),
+            notice: { kind: 'success', title: `${j.anomaly} giustificato`, message: `${employee.name} · ${formatDate(j.date)} · ${j.reason}.` },
+          };
+        }
+        return { result: j, notice: { kind: 'success', title: 'Giustificativa inviata', message: 'Il caporeparto o il capoturno riceverà la richiesta di sanatoria.' } };
       });
     },
 
@@ -292,14 +315,7 @@ export function createServices(db: Db, clock: Clock) {
         requireDepartment(actor, j.department);
         if (j.status !== 'In attesa') throw new AppError(409, 'Giustificativa già decisa', `Stato attuale: ${j.status}.`);
         const now = nowIso();
-        if (decision === 'Approvato') {
-          const rec: AttendanceRecord = repo.attendanceRecord(db, j.employeeId, j.date) ?? { employeeId: j.employeeId, date: j.date };
-          repo.upsertAttendance(db, {
-            ...rec,
-            ...(j.anomaly === 'Mancata Uscita' ? { turnstileOut: j.actualTime } : { turnstileIn: j.actualTime }),
-            justified: true,
-          });
-        }
+        if (decision === 'Approvato') sanateAttendance(j);
         repo.decideJustification(db, id, decision, now);
         if (decision === 'Rifiutato')
           notify(j.employeeId, 'rifiuto', 'Giustificativa rifiutata', `${j.anomaly} del ${formatDate(j.date)}: la timbratura non è stata sanata. Contatta il caporeparto.`);
@@ -445,7 +461,7 @@ export function createServices(db: Db, clock: Clock) {
     // ------------------------------------------------------------------ questionario iniziale
     /**
      * Questionario del primo accesso: contatti dell'account (tutti i ruoli), dati del listone
-     * confermati dal lavoratore, operatori mancanti segnalati dal caporeparto.
+     * confermati dal lavoratore, reparto di assegnazione di caporeparto e capoturno.
      */
     completeOnboarding(actor: SessionUser, input: OnboardingInput): ServiceResult<SessionUser> {
       return transaction(db, () => {
@@ -473,32 +489,26 @@ export function createServices(db: Db, clock: Clock) {
           repo.audit(db, 'onboarding.employee', { id: e.id, changes }, now, actor.id);
         }
 
-        let added = 0;
-        if (user.role === 'CAPOREPARTO' && user.department) {
-          const dept = repo.department(db, user.department);
-          if (!dept) throw notFound('Reparto');
-          for (const op of input.newOperators ?? []) {
-            saveEmployee(actor, {
-              code: op.code,
-              name: op.name,
-              department: dept.id,
-              role: op.role,
-              station: '',
-              certs: [],
-              status: 'In Servizio',
-              ...PAYROLL_DEFAULTS,
-            });
-            added++;
+        let department = user.department;
+        if (isDeptLead(user.role)) {
+          // "A quale reparto sei assegnato?": il listone di ogni reparto mostra il suo responsabile
+          const dept = repo.department(db, input.department ?? '');
+          if (!dept) throw new AppError(400, 'Reparto mancante', 'Indica a quale reparto sei assegnato.');
+          if (dept.id !== user.department) changes.push(`reparto ${user.department ?? '—'} → ${dept.id}`);
+          department = dept.id;
+          if (user.role === 'CAPOREPARTO' && dept.lead !== displayName) {
+            repo.setDepartmentLead(db, dept.id, displayName);
+            changes.push(`caporeparto ${dept.id}: ${displayName}`);
           }
         }
 
         repo.setUserContacts(db, user.id, input.phone, input.email, now);
-        if (displayName !== user.displayName) repo.updateUserProfile(db, user.id, displayName, user.department);
-        repo.audit(db, 'onboarding.completed', { role: user.role, added }, now, actor.id);
+        if (displayName !== user.displayName || department !== user.department) repo.updateUserProfile(db, user.id, displayName, department);
+        repo.audit(db, 'onboarding.completed', { role: user.role, department }, now, actor.id);
         const updated = repo.user(db, user.id) as UserRecord;
         const parts = [
           changes.length ? `Listone aggiornato: ${changes.join(', ')}.` : user.role === 'DIPENDENTE' ? 'Dati del listone confermati.' : '',
-          added ? `${added} ${added === 1 ? 'operatore aggiunto' : 'operatori aggiunti'} al listone.` : '',
+          isDeptLead(user.role) && department ? `Reparto assegnato: ${department}.` : '',
         ].filter(Boolean);
         return {
           result: toSessionUser(updated),
@@ -547,7 +557,7 @@ export function createServices(db: Db, clock: Clock) {
               : `Listone ${dept.id} aggiornato.`;
           repo.audit(db, existing ? 'employee.updated' : 'employee.created', { id: employee.id, code, via: 'user.create' }, nowIso(), actor.id);
         }
-        if (input.role === 'CAPOREPARTO' && !repo.department(db, input.department ?? '')) throw notFound('Reparto');
+        if (isDeptLead(input.role) && !repo.department(db, input.department ?? '')) throw notFound('Reparto');
 
         const username = input.username ?? defaultUsername ?? '';
         if (!username) throw new AppError(400, 'Nome utente obbligatorio');
@@ -559,7 +569,7 @@ export function createServices(db: Db, clock: Clock) {
           passwordHash: hashPassword(input.password),
           role: input.role,
           employeeId,
-          department: input.role === 'CAPOREPARTO' ? input.department : undefined,
+          department: isDeptLead(input.role) ? input.department : undefined,
           active: true,
           createdAt: nowIso(),
           phone: input.phone,

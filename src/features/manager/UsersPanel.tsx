@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api, ApiError } from '../../api/client';
 import type { CreateUserInput, UserAccount } from '../../domain/api';
-import { ROLE_LABEL, ROLES, type Role } from '../../domain/permissions';
+import { isDeptLead, ROLE_LABEL, ROLES, type Role } from '../../domain/permissions';
 import type { DepartmentId } from '../../domain/types';
 import { useApp } from '../../store/appStore';
 import { toast } from '../../store/toastStore';
@@ -10,7 +10,7 @@ import { formatDateTime } from '../../lib/dates';
 import { EMAIL_ERROR, isValidEmail, isValidPhone, joinName, PHONE_ERROR, splitName } from '../../domain/contacts';
 import { ChoiceAnswer, PhoneAnswer, QuestionFlow, Summary, TextAnswer, type Question } from '../../components/QuestionFlow';
 
-const ROLE_TONE = { DIPENDENTE: 'slate', CAPOREPARTO: 'blue', HR: 'violet' } as const;
+const ROLE_TONE = { DIPENDENTE: 'slate', CAPOTURNO: 'amber', CAPOREPARTO: 'blue', HR: 'violet' } as const;
 
 /** HR: gestione account e accessi */
 export function UsersPanel() {
@@ -85,7 +85,7 @@ export function UsersPanel() {
                   )}
                 </td>
                 <td className={td}><Badge tone={ROLE_TONE[u.role]}>{ROLE_LABEL[u.role]}</Badge></td>
-                <td className={`${td} text-xs`}>{u.role === 'HR' ? 'Tutti i reparti' : u.role === 'CAPOREPARTO' ? u.department : nameOf(u.employeeId) ?? '—'}</td>
+                <td className={`${td} text-xs`}>{u.role === 'HR' ? 'Tutti i reparti' : isDeptLead(u.role) ? u.department : nameOf(u.employeeId) ?? '—'}</td>
                 <td className={td}>{u.active ? <Badge tone="green">Attivo</Badge> : <Badge tone="red">Disattivato</Badge>}</td>
                 <td className={`${td} text-xs text-slate-500`}>{formatDateTime(u.createdAt)}</td>
                 <td className={`${td} text-right`}>
@@ -182,6 +182,7 @@ function CreateUserModal({ open, onClose, onCreated, candidates }: { open: boole
         <ChoiceAnswer name="role" value={role} onPick={pickRole} advance={advance} choices={[
           { value: 'DIPENDENTE', label: 'Dipendente', detail: 'Area personale: calendario, richieste, QR, notifiche' },
           { value: 'CAPOREPARTO', label: 'Caporeparto', detail: 'Gestione di un reparto: approvazioni, listone, turni' },
+          { value: 'CAPOTURNO', label: 'Capoturno', detail: 'Come il caporeparto, ma giustifica solo ritardi e straordinari: non decide i permessi' },
           { value: 'HR', label: 'HR', detail: 'Tutti i reparti, paghe e accessi' },
         ]} />
       ),
@@ -208,8 +209,8 @@ function CreateUserModal({ open, onClose, onCreated, candidates }: { open: boole
   if (role && role !== 'HR')
     questions.push({
       id: 'department',
-      title: isEmployee ? 'A quale reparto è stato assegnato?' : 'Quale reparto gestirà?',
-      hint: isEmployee ? 'Il listone del reparto viene aggiornato automaticamente' : undefined,
+      title: 'A quale reparto è stato assegnato?',
+      hint: isEmployee ? 'Il listone del reparto viene aggiornato automaticamente' : 'Avrà lo stesso perimetro del caporeparto di quel reparto',
       valid: !!department,
       error: 'Seleziona il reparto.',
       render: (advance) => (

@@ -72,6 +72,11 @@ export function createApp({ db, clock = () => new Date(), demo = false, staticDi
   const clients = new Set<Response>();
 
   const today = () => toISODate(clock());
+  /** L'utente come è ora nel database (es. reparto scelto nel questionario) */
+  const freshUser = (user: SessionUser): SessionUser => {
+    const u = repo.user(db, user.id);
+    return u ? toSessionUser(u) : user;
+  };
   const snapshotFor = (user: SessionUser): Snapshot =>
     scopeSnapshot(loadState(db), version, user, today(), user.employeeId ? repo.notificationsFor(db, user.employeeId) : []);
   const broadcast = () => {
@@ -134,7 +139,7 @@ export function createApp({ db, clock = () => new Date(), demo = false, staticDi
       const out = run(parsed.data, actor, req);
       version++;
       broadcast();
-      const body: MutationResponse = { ok: true, notice: out.notice, result: out.result, state: snapshotFor(actor) };
+      const body: MutationResponse = { ok: true, notice: out.notice, result: out.result, state: snapshotFor(freshUser(actor)) };
       res.status(status).json(body);
     };
 

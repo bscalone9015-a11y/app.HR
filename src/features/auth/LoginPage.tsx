@@ -6,9 +6,10 @@ import { Badge, Button, Field, inputCls } from '../../components/ui/primitives';
 const ROLE_HINT: Record<Role, string> = {
   DIPENDENTE: 'Profilo, richieste e turni personali',
   CAPOREPARTO: 'Approvazioni, turni e listone del reparto',
+  CAPOTURNO: 'Come il caporeparto, ma giustifica solo ritardi e straordinari (niente permessi)',
   HR: 'Accesso completo: timbrature QR, paghe, account',
 };
-const ROLE_TONE = { DIPENDENTE: 'slate', CAPOREPARTO: 'blue', HR: 'violet' } as const;
+const ROLE_TONE = { DIPENDENTE: 'slate', CAPOTURNO: 'amber', CAPOREPARTO: 'blue', HR: 'violet' } as const;
 
 export function LoginPage() {
   const login = useApp((s) => s.login);
@@ -61,7 +62,7 @@ export function LoginPage() {
             <p className="mb-3 text-xs text-slate-500">
               Password per tutti: <code className="rounded bg-slate-100 px-1 py-0.5 dark:bg-slate-800">{config.demoPassword}</code>. Tocca un account per compilare il form.
             </p>
-            {(['HR', 'CAPOREPARTO', 'DIPENDENTE'] as const).map((role) => {
+            {(['HR', 'CAPOREPARTO', 'CAPOTURNO', 'DIPENDENTE'] as const).map((role) => {
               const list = byRole(role);
               if (!list.length) return null;
               const shown = role === 'DIPENDENTE' ? list.slice(0, 4) : list;

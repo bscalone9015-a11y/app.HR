@@ -2,7 +2,7 @@
 // Pure business rules: absenteeism (10% rule), anomalies, overtime, HR KPIs.
 // No React / no store here, so everything is unit-testable.
 // ---------------------------------------------------------------------------
-import { ABSENCE_THRESHOLD, HOURS_PER_DAY, NOTICE_EXEMPT, NOTICE_HOURS, OVERTIME_TOLERANCE_MIN, REMINDER_MINUTES, SHIFTS, SMALL_DEPARTMENT } from './constants';
+import { ABSENCE_THRESHOLD, HOURS_PER_DAY, LATE_TOLERANCE_MIN, NOTICE_EXEMPT, NOTICE_HOURS, OVERTIME_TOLERANCE_MIN, REMINDER_MINUTES, SHIFTS, SMALL_DEPARTMENT } from './constants';
 import type {
   AnomalyKind,
   AttendanceRecord,
@@ -264,11 +264,23 @@ export interface PunchAnomaly {
   justification?: Justification;
 }
 
+/** Minuti di ritardo sull'inizio del turno pianificato (0 se puntuale o non verificabile) */
+export const lateMinutes = (rec: Pick<AttendanceRecord, 'date' | 'turnstileIn'>, plan: WeekPlan | undefined): number => {
+  const code = plan?.[weekDayOf(rec.date)];
+  const start = code ? SHIFTS[code].start : undefined;
+  if (!rec.turnstileIn || !start || code === 'N') return 0;
+  const late = hhmmToMinutes(rec.turnstileIn) - hhmmToMinutes(start);
+  // oltre 4 ore non è un ritardo ma un turno diverso da quello pianificato
+  return late > LATE_TOLERANCE_MIN && late <= 240 ? late : 0;
+};
+
 export const detectAnomalies = (
   employeeId: string,
   attendance: Record<string, AttendanceRecord>,
   justifications: Justification[],
   today: string,
+  /** Turni pianificati del lavoratore: servono a rilevare i ritardi */
+  plan?: WeekPlan,
 ): PunchAnomaly[] => {
   const out: PunchAnomaly[] = [];
   for (const rec of Object.values(attendance)) {
@@ -278,6 +290,11 @@ export const detectAnomalies = (
       candidates.push({ kind: 'Mancata Uscita', detail: `Ingresso tornello ${rec.turnstileIn}, nessuna uscita registrata` });
     if (rec.totemIn && !rec.turnstileIn)
       candidates.push({ kind: 'Mancato Ingresso', detail: `Check totem ${rec.totemIn} senza ingresso al tornello` });
+    const late = lateMinutes(rec, plan);
+    if (late) {
+      const code = plan?.[weekDayOf(rec.date)];
+      candidates.push({ kind: 'Ritardo', detail: `Ingresso tornello ${rec.turnstileIn}, turno ${code ? SHIFTS[code].label : ''} dalle ${code ? SHIFTS[code].start : ''} (+${late} min)` });
+    }
     for (const c of candidates) {
       const j = justifications.find(
         (x) => x.employeeId === employeeId && x.date === rec.date && x.anomaly === c.kind && x.status !== 'Rifiutato',
@@ -427,4 +444,43 @@ export const machineBoard = (
   }
   for (const s of slots.values()) s.operators.sort((a, b) => a.since.localeCompare(b.since));
   return { machines: [...slots.values()], noTotem };
+};
+
+// ---------------------------------------------------------------------------
+// Calendario assenze: divisione del reparto per turno in un giorno
+// ---------------------------------------------------------------------------
+export interface ShiftGroup {
+  /** Turno lavorativo pianificato, oppure OFF (riposo / nessun turno quel giorno) */
+  code: ShiftCode | 'OFF';
+  label: string;
+  /** Orario del turno, es. 06:00–14:00 */
+  hours?: string;
+  /** Operatori pianificati nel turno */
+  planned: Employee[];
+  /** Di questi, gli assenti */
+  absent: Employee[];
+}
+
+const WORKING_SHIFTS: ShiftCode[] = ['M', 'P', 'N', 'G'];
+
+/**
+ * Divide il reparto per turno pianificato nel giorno e indica gli assenti di ciascun turno.
+ * Gli assenti senza turno lavorativo quel giorno finiscono in "Fuori turno".
+ */
+export const shiftBreakdown = (
+  roster: Employee[],
+  shifts: Record<string, WeekPlan>,
+  absentIds: Set<string>,
+  day: string,
+): ShiftGroup[] => {
+  const wd = weekDayOf(day);
+  const byName = (a: Employee, b: Employee) => a.name.localeCompare(b.name);
+  const groups: ShiftGroup[] = WORKING_SHIFTS.map((code) => {
+    const planned = roster.filter((e) => shifts[e.id]?.[wd] === code).sort(byName);
+    const def = SHIFTS[code];
+    return { code, label: def.label, hours: `${def.start}–${def.end}`, planned, absent: planned.filter((e) => absentIds.has(e.id)) };
+  });
+  const off = roster.filter((e) => !WORKING_SHIFTS.includes(shifts[e.id]?.[wd] as ShiftCode)).sort(byName);
+  groups.push({ code: 'OFF', label: 'Fuori turno', planned: off, absent: off.filter((e) => absentIds.has(e.id)) });
+  return groups.filter((g) => g.planned.length > 0 || g.absent.length > 0);
 };

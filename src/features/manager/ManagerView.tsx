@@ -20,7 +20,7 @@ import { UsersPanel } from './UsersPanel';
 
 /** Sezioni della vista di gestione, ciascuna legata a un permesso */
 const TABS = [
-  { id: 'approvals', label: 'Permessi & Giustificative', cap: 'leave.decide' },
+  { id: 'approvals', label: 'Permessi & Giustificative', cap: 'justification.decide' },
   { id: 'calendar', label: 'Calendario assenze', cap: 'absences.view' },
   { id: 'machines', label: 'Macchine live', cap: 'attendance.view' },
   { id: 'roster', label: 'Listone Reparto', cap: 'roster.manage' },
@@ -61,8 +61,8 @@ export function ManagerView({ user }: { user: SessionUser }) {
     const pendingJust = justifications.filter((j) => j.department === deptId && j.status === 'In attesa').length;
     const pendingOt = detectOvertime(employees, attendance, shifts, decisions).filter((o) => o.department === deptId && o.status === 'In attesa').length;
     const autoRejected = requests.filter((r) => r.department === deptId && isAutoRejected(r.status)).length;
-    return { approvals: pendingReq + pendingJust, overtime: pendingOt, pendingReq, pendingJust, autoRejected };
-  }, [requests, justifications, employees, attendance, shifts, decisions, deptId]);
+    return { approvals: (can(user, 'leave.decide') ? pendingReq : 0) + pendingJust, overtime: pendingOt, pendingReq, pendingJust, autoRejected };
+  }, [requests, justifications, employees, attendance, shifts, decisions, deptId, user]);
 
   if (!department || !deptId || !snap) return null;
   const roster = employees.filter((e) => e.department === deptId).length;
@@ -81,6 +81,7 @@ export function ManagerView({ user }: { user: SessionUser }) {
             <p id="dept-select" data-testid="dept-locked" className="rounded-lg bg-slate-100 px-3 py-2 text-sm font-semibold dark:bg-slate-800">{deptId}</p>
           )}
           <p className="mt-3 text-sm text-slate-600 dark:text-slate-400">Caporeparto: <strong className="text-slate-900 dark:text-slate-100">{department.lead}</strong></p>
+          {user.role === 'CAPOTURNO' && <p className="text-sm text-slate-600 dark:text-slate-400" data-testid="shift-lead">Capoturno: <strong className="text-slate-900 dark:text-slate-100">{user.displayName}</strong></p>}
           <p className="text-sm text-slate-600 dark:text-slate-400">Postazioni: <span className="font-mono text-xs">{department.stations.join(', ')}</span></p>
           <div className="mt-4"><AbsenteeismMeter snap={snap} compact /></div>
           <p className="mt-1 text-xs text-slate-500">{snap.absent}/{snap.total} assenti</p>
@@ -107,7 +108,7 @@ export function ManagerView({ user }: { user: SessionUser }) {
         </div>
       </nav>
 
-      {active === 'approvals' && <ApprovalsPanel deptId={deptId} />}
+      {active === 'approvals' && <ApprovalsPanel deptId={deptId} canDecideLeave={can(user, 'leave.decide')} />}
       {active === 'calendar' && <AbsenceCalendar deptId={deptId} />}
       {active === 'machines' && <MachinesLive department={department} />}
       {active === 'roster' && <RosterPanel department={department} user={user} />}

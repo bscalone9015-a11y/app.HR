@@ -17,6 +17,9 @@ export const OVERTIME_TOLERANCE_MIN = 15;
 /** Refresh del token QR (secondi) */
 export const QR_REFRESH_SECONDS = 30;
 
+/** Minuti di tolleranza sull'inizio turno prima di segnalare un ritardo */
+export const LATE_TOLERANCE_MIN = 5;
+
 export const SHIFTS: Record<ShiftCode, ShiftDef> = {
   M: { code: 'M', label: 'Mattino', start: '06:00', end: '14:00', working: true },
   P: { code: 'P', label: 'Pomeriggio', start: '14:00', end: '22:00', working: true },

@@ -213,6 +213,19 @@ export const buildSeed = (today: string): SeedData => {
   attendance[demoKey] = { employeeId: 'emp-89421', date: lastWorking, turnstileIn: '05:52', totemIn: '05:58', totemStation: 'PRESSA-HF-04' };
   const wKey = `emp-89462|${lastWorking}`;
   attendance[wKey] = { employeeId: 'emp-89462', date: lastWorking, totemIn: '13:58', totemStation: 'ROBOT-WELD-03', turnstileOut: '22:04' };
+  // Ritardo demo in Presse: ingresso al tornello 22 minuti dopo l'inizio turno (da giustificare)
+  {
+    const id = 'emp-89425';
+    const code = shifts[id]?.[weekDayOf(lastWorking)];
+    const def = code ? SHIFTS[code] : undefined;
+    if (def?.working && def.start && code !== 'N') {
+      const [h, m] = def.start.split(':').map(Number);
+      const t = (h ?? 6) * 60 + (m ?? 0) + 22;
+      const hhmm = (x: number) => `${String(Math.floor(x / 60)).padStart(2, '0')}:${String(x % 60).padStart(2, '0')}`;
+      const prev = attendance[`${id}|${lastWorking}`];
+      attendance[`${id}|${lastWorking}`] = { employeeId: id, date: lastWorking, turnstileIn: hhmm(t), totemIn: hhmm(t + 5), totemStation: prev?.totemStation ?? 'PRESSA-HF-03', turnstileOut: prev?.turnstileOut ?? def.end };
+    }
+  }
   // Straordinario garantito in Laser (turno M 06–14, uscita 15:30)
   attendance[`emp-89432|${lastWorking}`] = { employeeId: 'emp-89432', date: lastWorking, turnstileIn: '05:51', totemIn: '05:57', totemStation: 'GRANIGLIATRICE-01', turnstileOut: '15:30' };
 

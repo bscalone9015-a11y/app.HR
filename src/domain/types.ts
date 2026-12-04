@@ -93,10 +93,14 @@ export const JUSTIFICATION_REASONS = [
   'Dimenticanza Badge / QR',
   'Servizio Esterno / Trasferta',
   'Emergenza / Uscita Autorizzata',
+  'Ritardo trasporti / traffico',
+  'Motivi personali / familiari',
+  'Visita medica',
 ] as const;
 export type JustificationReason = (typeof JUSTIFICATION_REASONS)[number];
 
-export type AnomalyKind = 'Mancata Uscita' | 'Mancato Ingresso';
+export const ANOMALY_KINDS = ['Mancata Uscita', 'Mancato Ingresso', 'Ritardo'] as const;
+export type AnomalyKind = (typeof ANOMALY_KINDS)[number];
 
 export interface Justification {
   id: string;

@@ -36,17 +36,22 @@ Ogni utente accede con nome utente e password. Il server decide cosa può vedere
 lo stato inviato al client (`/api/state`) contiene **solo i dati del perimetro dell'utente** e ogni
 operazione è verificata lato server (403 se non consentita).
 
-| Funzione | Dipendente | Caporeparto | HR |
-|---|:-:|:-:|:-:|
-| Proprio profilo, saldi, turni e storico richieste | ✅ | — | ✅ (di tutti) |
-| Inviare richieste di assenza e giustificative (per sé) | ✅ | ✅ (reparto) | ✅ |
-| Approvare / rifiutare richieste e giustificative | — | ✅ proprio reparto | ✅ |
-| Gestire e modificare i turni | — | ✅ proprio reparto | ✅ |
-| Listone: aggiungere / modificare lavoratori | — | ✅ proprio reparto, senza dati paga | ✅ con dati paga |
-| Straordinari, doppio check, analytics | — | ✅ proprio reparto | ✅ tutti i reparti |
-| Gestione timbrature QR (tornello + totem) | — | — | ✅ |
-| HR & Paghe: KPI ed export CSV/JSON | — | — | ✅ |
-| Gestione account (crea, disattiva, reimposta password) | — | — | ✅ |
+| Funzione | Dipendente | Capoturno | Caporeparto | HR |
+|---|:-:|:-:|:-:|:-:|
+| Proprio profilo, saldi, turni e storico richieste | ✅ | — | — | ✅ (di tutti) |
+| Inviare richieste di assenza e giustificative (per sé) | ✅ | ✅ (reparto) | ✅ (reparto) | ✅ |
+| Approvare / rifiutare permessi e congedi | — | — (sola lettura) | ✅ proprio reparto | ✅ |
+| Giustificare ritardi e mancate timbrature | — | ✅ proprio reparto | ✅ proprio reparto | ✅ |
+| Approvare / rifiutare straordinari | — | ✅ proprio reparto | ✅ proprio reparto | ✅ |
+| Gestire e modificare i turni | — | ✅ proprio reparto | ✅ proprio reparto | ✅ |
+| Listone: aggiungere / modificare lavoratori | — | ✅ senza dati paga | ✅ senza dati paga | ✅ con dati paga |
+| Calendario assenze, macchine live, doppio check, analytics | — | ✅ proprio reparto | ✅ proprio reparto | ✅ tutti i reparti |
+| Gestione timbrature QR (tornello + totem) | — | — | — | ✅ |
+| HR & Paghe: KPI ed export CSV/JSON | — | — | — | ✅ |
+| Gestione account (crea, disattiva, reimposta password) | — | — | — | ✅ |
+
+Il **capoturno** ha lo stesso perimetro del caporeparto del suo reparto, ma non decide permessi e congedi:
+le richieste le vede in sola lettura e restano al caporeparto.
 
 Il dipendente vede il proprio badge QR ma non può simulare timbrature: le scansioni le registra la postazione HR.
 Ognuno può cambiare la propria password dal menu utente.
@@ -57,6 +62,7 @@ Ognuno può cambiare la propria password dal menu utente.
 |---|---|
 | HR | `hr.admin` |
 | Caporeparto | `capo.presse`, `capo.laser`, `capo.qualita`, `capo.manutenzione`, `capo.welding`, `capo.office` |
+| Capoturno | `capoturno.presse`, `capoturno.laser`, `capoturno.qualita`, `capoturno.manutenzione`, `capoturno.welding`, `capoturno.office` |
 | Dipendente | matricola in minuscolo, es. `emp-89421` (Alessandro Rossi) |
 
 Gli account demo esistono solo in modalità demo. In produzione (`NODE_ENV=production`) la modalità demo è
@@ -172,8 +178,9 @@ richiedono la sessione.
   - a tutti: **telefono ed e-mail**, validati e salvati sull'account e nel listone;
   - al dipendente: conferma o correzione dei propri dati nel listone (nome, reparto, mansione, postazione,
     abilitazioni). Un cambio di reparto sposta anche le richieste aperte;
-  - al caporeparto: verifica del listone del reparto e aggiunta degli operatori mancanti (matricola, nome,
-    mansione, postazione), in un'unica transazione.
+  - a caporeparto e capoturno: **"A quale reparto sei assegnato?"** con l'elenco dei reparti. La scelta imposta il
+    reparto gestito (perimetro, listone, turni, macchine) e, per il caporeparto, il nome del responsabile mostrato
+    sul listone di quel reparto.
   Nel listone e in Utenti & Accessi si vede chi ha ancora il questionario da compilare.
 - **Account**: alla creazione di un accesso nome, cognome, telefono ed e-mail sono obbligatori (il telefono viene
   normalizzato, es. `0039 333 123.4567` → `+393331234567`). Per un dipendente il reparto scelto aggiorna subito il
@@ -188,10 +195,14 @@ richiedono la sessione.
 - **Scheda lavoratore**: nel listone caporeparto e HR toccano il nome di un lavoratore per aprirne la scheda: dati
   personali (nome, cognome, cellulare, e-mail, con pulsanti Chiama / WhatsApp / Scrivi) e dati di lavoro. Nome e
   contatti modificati si riflettono anche sull'account del lavoratore.
-- **Calendario assenze (caporeparto e HR)**: calendario lun–ven del reparto, consultabile da 6 mesi prima a 6 mesi
-  dopo. Per ogni giorno mostra assenti/massimo; selezionando un giorno si vede l'elenco nominativo degli assenti
-  (causale, periodo, stato della richiesta, turno). Si scorre giorno per giorno con le frecce, la tastiera o lo
-  swipe sul telefono.
+- **Calendario assenze (caporeparto, capoturno e HR)**: calendario lun–ven del reparto, consultabile da 6 mesi prima
+  a 6 mesi dopo. Per ogni giorno mostra assenti/massimo. Il dettaglio del giorno è **diviso per turno** (Mattino,
+  Pomeriggio, Notte, Giornaliero, Fuori turno): per ciascuno in servizio/pianificati e i nomi degli assenti con
+  causale, periodo e stato. All'apertura mostra subito oggi; sul telefono toccando un giorno si apre direttamente
+  il foglio con la divisione per turni. Si scorre giorno per giorno con le frecce, la tastiera o lo swipe.
+- **Ritardi**: un ingresso al tornello oltre 5 minuti dall'inizio del turno pianificato è un ritardo. Il lavoratore
+  può inviare la giustificativa; capoturno e caporeparto la approvano oppure giustificano il ritardo direttamente da
+  Permessi & Giustificative › Ritardi da giustificare.
 - **Notifiche al lavoratore** (campanella in alto, avviso a comparsa e, se autorizzato, notifica di sistema):
   - **rifiuti**: rifiuto automatico (10% o preavviso), richiesta rifiutata dal caporeparto, giustificativa o
     straordinario rifiutati, sempre con il motivo;
@@ -215,11 +226,12 @@ richiedono la sessione.
 | Rifiuto automatico 10% | Stesso utente → tocca uno dei giorni arancioni 2/2 (tra 5 e 7 giorni lavorativi) → Rifiutato (Auto 10%) |
 | Rifiuto per preavviso | Stesso utente → tocca il giorno lavorativo successivo → Permesso ROL → Rifiutato (Auto preavviso) |
 | Reparto piccolo | `emp-89441` Valentina Barbieri (QUALITA', 10 operatori, max 1) → collega in malattia fino a 3 giorni lavorativi da oggi → giorni pieni. MANUTENZIONE ha 8 operatori: ammesso comunque 1 assente |
-| Questionario | Primo accesso con qualsiasi account → contatti, poi dati del listone (dipendente) o verifica listone e aggiunta operatori (`capo.presse`) |
+| Questionario | Primo accesso con qualsiasi account → contatti, poi dati del listone (dipendente) o "A quale reparto sei assegnato?" (`capo.presse`, `capoturno.presse`) |
+| Capoturno | `capoturno.presse` › Permessi & Giustificative: permessi in sola lettura, Ritardi da giustificare → Giustifica ritardo (Matteo Marino) |
 | Nuovo dipendente | `hr.admin` › Utenti & Accessi › Nuovo accesso → Dipendente → domande → compare nel listone del reparto scelto |
 | Scheda lavoratore | `capo.presse` › Listone Reparto → tocca un nome → modifica cellulare o e-mail |
 | Macchine live | `capo.presse` › Macchine live; in un'altra finestra `hr.admin` › Timbrature QR → Totem Macchina → Simula scansione: l'operatore passa sotto la nuova macchina |
-| Calendario assenze | `capo.presse` › Calendario assenze → frecce ‹ › o swipe per scorrere i giorni; tra 5 e 7 giorni lavorativi ci sono 2 assenti su 2 |
+| Calendario assenze | `capo.presse` › Calendario assenze → divisione per turni di oggi; tocca un giorno (sul telefono si apre il foglio) e scorri con ‹ › o swipe; tra 5 e 7 giorni lavorativi ci sono 2 assenti su 2 |
 | Notifiche | Dopo un rifiuto la campanella mostra il contatore; aprendola si vede il prossimo promemoria turno e il pulsante «Prova promemoria turno» |
 | Rifiuto live | Due finestre: `emp-89421` invia Ferie, `capo.presse` › Permessi → Rifiuta → al dipendente arriva subito la notifica |
 | Aggiornamento live | Due finestre (una in incognito): `emp-89473` (Riccardo Serra) e `capo.office`. La richiesta inviata dal dipendente compare subito al caporeparto |
@@ -233,6 +245,6 @@ richiedono la sessione.
 - Le notifiche arrivano mentre l'app è aperta (anche in un'altra scheda). Con l'app chiusa servirebbe una PWA
   con Web Push (service worker + chiavi VAPID), non ancora inclusa.
 
-- Un caporeparto gestisce un solo reparto; il limitatore dei login è in memoria (si azzera al riavvio).
+- Un caporeparto o capoturno gestisce un solo reparto; il limitatore dei login è in memoria (si azzera al riavvio).
 - SQLite è adatto a un singolo stabilimento con un solo processo server; per più istanze conviene PostgreSQL.
   Il livello `server/db.ts` è l'unico da sostituire.

@@ -8,8 +8,9 @@ import { formatDate, todayISO } from '../../lib/dates';
 export function MissedPunchCard({ employee }: { employee: Employee }) {
   const attendance = useApp((s) => s.attendance);
   const justifications = useApp((s) => s.justifications);
+  const plan = useApp((s) => s.shifts[employee.id]);
   const submit = useApp((s) => s.submitJustification);
-  const anomalies = useMemo(() => detectAnomalies(employee.id, attendance, justifications, todayISO()), [employee.id, attendance, justifications]);
+  const anomalies = useMemo(() => detectAnomalies(employee.id, attendance, justifications, todayISO(), plan), [employee.id, attendance, justifications, plan]);
   const history = justifications.filter((j) => j.employeeId === employee.id && j.status !== 'In attesa').slice(0, 3);
 
   const [target, setTarget] = useState<PunchAnomaly | null>(null);
@@ -20,7 +21,7 @@ export function MissedPunchCard({ employee }: { employee: Employee }) {
   const open = (a: PunchAnomaly) => {
     setTarget(a);
     setReason(JUSTIFICATION_REASONS[0]);
-    setTime(a.kind === 'Mancata Uscita' ? '14:00' : '06:00');
+    setTime(a.kind === 'Mancata Uscita' ? '14:00' : a.kind === 'Ritardo' ? (attendance[`${a.employeeId}|${a.date}`]?.turnstileIn ?? '06:00') : '06:00');
     setNotes('');
   };
   const [busy, setBusy] = useState(false);
@@ -36,7 +37,7 @@ export function MissedPunchCard({ employee }: { employee: Employee }) {
   return (
     <Card
       title={<span className="flex items-center gap-2">Notifiche timbrature {open_.length > 0 && <span className="rounded-full bg-rose-600 px-2 text-xs text-white">{open_.length}</span>}</span>}
-      subtitle="Anomalie rilevate dal doppio check tornello / totem"
+      subtitle="Anomalie rilevate dal doppio check tornello / totem e ritardi sull'inizio turno"
     >
       {anomalies.length === 0 ? (
         <p className="text-sm text-emerald-700 dark:text-emerald-400">✓ Nessuna anomalia di timbratura.</p>
@@ -75,7 +76,7 @@ export function MissedPunchCard({ employee }: { employee: Employee }) {
         footer={
           <>
             <Button variant="secondary" onClick={() => setTarget(null)}>Annulla</Button>
-            <Button onClick={send} disabled={busy} data-testid="send-justification">{busy ? 'Invio…' : 'Invia al caporeparto'}</Button>
+            <Button onClick={send} disabled={busy} data-testid="send-justification">{busy ? 'Invio…' : 'Invia al capo'}</Button>
           </>
         }
       >
@@ -87,9 +88,11 @@ export function MissedPunchCard({ employee }: { employee: Employee }) {
             </select>
           )}
         </Field>
-        <Field label={target?.kind === 'Mancata Uscita' ? 'Orario effettivo di uscita' : 'Orario effettivo di ingresso'}>
-          {(id) => <input id={id} type="time" required className={inputCls} value={time} onChange={(e) => setTime(e.target.value)} />}
-        </Field>
+        {target?.kind !== 'Ritardo' && (
+          <Field label={target?.kind === 'Mancata Uscita' ? 'Orario effettivo di uscita' : 'Orario effettivo di ingresso'}>
+            {(id) => <input id={id} type="time" required className={inputCls} value={time} onChange={(e) => setTime(e.target.value)} />}
+          </Field>
+        )}
         <Field label="Note">
           {(id) => <textarea id={id} rows={2} className={inputCls} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Es. tornello B fuori servizio, segnalato alla vigilanza" />}
         </Field>

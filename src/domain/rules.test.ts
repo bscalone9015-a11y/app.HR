@@ -17,7 +17,10 @@ import {
   leaveHours,
   liveStationOf,
   machineBoard,
+  lateMinutes,
+  shiftBreakdown,
 } from './rules';
+import { can } from './permissions';
 import { buildPayrollCsv, buildPayrollJson } from './export';
 import type { DepartmentId, Employee, LeaveRequest } from './types';
 
@@ -249,5 +252,44 @@ describe('macchine live (QR totem)', () => {
     expect(liveStationOf('a', att, day)).toEqual({ station: 'PRESSA-HF-01', since: '05:58' });
     expect(liveStationOf('d', att, day)).toBeUndefined();
     expect(liveStationOf('a', att, '2026-12-04')).toBeUndefined();
+  });
+});
+
+describe('ritardi e divisione per turno', () => {
+  const plan = { Lun: 'M', Mar: 'P', Mer: 'N' } as const;
+  // 2026-12-07 è lunedì
+  it('segnala il ritardo oltre la tolleranza sul turno pianificato', () => {
+    expect(lateMinutes({ date: '2026-12-07', turnstileIn: '06:04' }, plan)).toBe(0);
+    expect(lateMinutes({ date: '2026-12-07', turnstileIn: '06:22' }, plan)).toBe(22);
+    expect(lateMinutes({ date: '2026-12-08', turnstileIn: '14:10' }, plan)).toBe(10);
+    expect(lateMinutes({ date: '2026-12-09', turnstileIn: '22:30' }, plan)).toBe(0); // notte esclusa
+    expect(lateMinutes({ date: '2026-12-07', turnstileIn: '13:58' }, plan)).toBe(0); // turno diverso, non ritardo
+    const att = { 'e1|2026-12-07': { employeeId: 'e1', date: '2026-12-07', turnstileIn: '06:22', turnstileOut: '14:00' } };
+    const a = detectAnomalies('e1', att, [], '2026-12-08', plan);
+    expect(a.map((x) => x.kind)).toEqual(['Ritardo']);
+    expect(a[0]!.detail).toMatch(/\+22 min/);
+    expect(detectAnomalies('e1', att, [], '2026-12-08')).toEqual([]); // senza turni non si valuta
+    const justified = detectAnomalies('e1', att, [{ id: 'j', employeeId: 'e1', department: 'OFFICE', date: '2026-12-07', anomaly: 'Ritardo', reason: 'Visita medica', actualTime: '06:22', notes: '', status: 'Approvato', createdAt: '' }], '2026-12-08', plan);
+    expect(justified[0]!.justification?.status).toBe('Approvato');
+  });
+
+  it('divide il reparto per turno con gli assenti di ciascun turno', () => {
+    const seed = buildSeed(TODAY);
+    const roster = seed.employees.filter((e) => e.department === 'PRESSE HF+TAGLIO');
+    const [a, b, c] = roster;
+    const shifts = { [a!.id]: { Lun: 'M' }, [b!.id]: { Lun: 'P' }, [c!.id]: { Lun: 'R' } } as const;
+    const groups = shiftBreakdown(roster.slice(0, 3), shifts, new Set([a!.id, c!.id]), '2026-12-07');
+    expect(groups.map((g) => [g.code, g.planned.length, g.absent.map((e) => e.id)])).toEqual([
+      ['M', 1, [a!.id]],
+      ['P', 1, []],
+      ['OFF', 1, [c!.id]],
+    ]);
+    expect(groups[0]!.hours).toBe('06:00–14:00');
+  });
+
+  it('il capoturno ha i permessi del caporeparto tranne le decisioni sui permessi', () => {
+    expect(can({ role: 'CAPOTURNO' }, 'leave.decide')).toBe(false);
+    for (const c of ['justification.decide', 'overtime.decide', 'absences.view', 'roster.manage', 'shifts.manage'] as const) expect(can({ role: 'CAPOTURNO' }, c)).toBe(true);
+    expect(can({ role: 'CAPOREPARTO' }, 'leave.decide')).toBe(true);
   });
 });

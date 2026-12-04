@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState, type TouchEvent } from 'react';
-import { Badge, Button, Card, cx, StatusBadge } from '../../components/ui/primitives';
-import { SHIFTS } from '../../domain/constants';
-import { absentOnDay, ACTIVE_STATUSES, isAbsentStatus, isWeekday, maxAbsentFor, weekdaysBetween } from '../../domain/rules';
+import { Badge, Button, Card, cx, Modal, StatusBadge } from '../../components/ui/primitives';
+import { SHIFT_STYLE } from '../../domain/constants';
+import { absentOnDay, ACTIVE_STATUSES, isAbsentStatus, isWeekday, maxAbsentFor, shiftBreakdown, weekdaysBetween, type ShiftGroup } from '../../domain/rules';
 import type { DepartmentId, Employee, LeaveRequest } from '../../domain/types';
 import { addDays, addMonths, formatDate, parseISO, todayISO, weekDayOf } from '../../lib/dates';
 import { useApp } from '../../store/appStore';
@@ -64,8 +64,9 @@ function useSwipe(onStep: (step: 1 | -1) => void) {
 }
 
 /**
- * Caporeparto / HR: calendario lun–ven del reparto, da scorrere giorno per giorno
- * per vedere chi è assente (ferie, permessi, malattia), con il confronto sul massimo consentito.
+ * Caporeparto / capoturno / HR: calendario lun–ven del reparto, da scorrere giorno per giorno.
+ * Il dettaglio del giorno divide il reparto per turno (M/P/N/G) con i nomi degli assenti di ogni turno;
+ * sul telefono si apre subito toccando un giorno.
  */
 export function AbsenceCalendar({ deptId }: { deptId: DepartmentId }) {
   const employees = useApp((s) => s.employees);
@@ -89,8 +90,10 @@ export function AbsenceCalendar({ deptId }: { deptId: DepartmentId }) {
     return Object.fromEntries(weekdaysBetween(month, end).map((d) => [d, absentOnDay(deptId, employees, requests, d, today).size]));
   }, [month, deptId, employees, requests, today]);
 
+  const absentIds = useMemo(() => absentOnDay(deptId, employees, requests, selected, today), [deptId, employees, requests, selected, today]);
+  const groups = useMemo(() => shiftBreakdown(roster, shifts, absentIds, selected), [roster, shifts, absentIds, selected]);
   const absentees = useMemo((): Absentee[] => {
-    const ids = absentOnDay(deptId, employees, requests, selected, today);
+    const ids = absentIds;
     return roster
       .filter((e) => ids.has(e.id))
       .map((employee) => ({
@@ -98,7 +101,7 @@ export function AbsenceCalendar({ deptId }: { deptId: DepartmentId }) {
         request: requests.find((r) => r.employeeId === employee.id && ACTIVE_STATUSES.includes(r.status) && r.startDate <= selected && r.endDate >= selected),
       }))
       .sort((a, b) => a.employee.name.localeCompare(b.employee.name));
-  }, [deptId, employees, requests, roster, selected, today]);
+  }, [absentIds, requests, roster, selected]);
 
   const go = (day: string) => {
     const d = day < minDay ? minDay : day > maxDay ? maxDay : day;
@@ -113,17 +116,13 @@ export function AbsenceCalendar({ deptId }: { deptId: DepartmentId }) {
     setSelected(firstWeekdayFrom(m === currentMonth ? (isWeekday(today) ? today : m) : m));
   };
   const daySwipe = useSwipe(stepDay);
-  const panelRef = useRef<HTMLElement>(null);
-  /** Sul telefono il dettaglio è sotto la griglia: toccando un giorno lo si porta in vista */
+  /** Sul telefono toccando un giorno si apre subito il foglio con la divisione per turni */
+  const [sheet, setSheet] = useState(false);
   const pick = (day: string) => {
     setSelected(day);
-    if (window.matchMedia('(max-width: 1023px)').matches) panelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (window.matchMedia('(max-width: 1023px)').matches) setSheet(true);
   };
   const monthSwipe = useSwipe(stepMonth);
-
-  const n = absentees.length;
-  const level = n > max ? 'over' : n > 0 && n >= max ? 'full' : 'free';
-  const pending = absentees.filter((a) => a.request?.status === 'In attesa').length;
 
   return (
     <div className="grid grid-cols-1 gap-4 lg:grid-cols-5" data-testid="absence-calendar">
@@ -172,9 +171,8 @@ export function AbsenceCalendar({ deptId }: { deptId: DepartmentId }) {
       </Card>
 
       <section
-        ref={panelRef}
-        className="scroll-mt-20 touch-pan-y rounded-2xl border border-slate-200 bg-white p-4 shadow-sm outline-none focus-visible:ring-2 focus-visible:ring-brand-500 dark:border-slate-800 dark:bg-slate-900 lg:col-span-2"
-        aria-label="Assenti del giorno"
+        className="order-first touch-pan-y rounded-2xl border border-slate-200 bg-white p-4 shadow-sm outline-none focus-visible:ring-2 focus-visible:ring-brand-500 dark:border-slate-800 dark:bg-slate-900 lg:order-none lg:col-span-2"
+        aria-label="Assenti del giorno per turno"
         data-testid="abs-day-panel"
         tabIndex={0}
         onKeyDown={(e) => {
@@ -183,47 +181,93 @@ export function AbsenceCalendar({ deptId }: { deptId: DepartmentId }) {
         }}
         {...daySwipe}
       >
-        <div className="flex items-center justify-between gap-2">
-          <Button size="sm" variant="secondary" aria-label="Giorno precedente" data-testid="abs-prev-day" disabled={selected <= minDay} onClick={() => stepDay(-1)}>‹</Button>
-          <div className="min-w-0 text-center">
-            <p className="font-semibold capitalize" data-testid="abs-selected" aria-live="polite">{longDay(selected)}</p>
-            {selected === today ? <p className="text-xs text-brand-600">Oggi</p> : selected < today ? <p className="text-xs text-slate-500">Giorno passato</p> : null}
-          </div>
-          <Button size="sm" variant="secondary" aria-label="Giorno successivo" data-testid="abs-next-day" disabled={selected >= maxDay} onClick={() => stepDay(1)}>›</Button>
-        </div>
-
-        <div className={cx('mt-3 rounded-xl px-3 py-2 text-sm', level === 'over' ? 'bg-rose-50 text-rose-800 dark:bg-rose-950/40 dark:text-rose-200' : level === 'full' ? 'bg-amber-50 text-amber-900 dark:bg-amber-950/40 dark:text-amber-200' : 'bg-slate-50 text-slate-700 dark:bg-slate-800/60 dark:text-slate-200')} data-testid="abs-summary">
-          <strong className="tabular-nums">{n}</strong> assenti su <strong className="tabular-nums">{roster.length}</strong> operatori · in servizio {roster.length - n} · massimo {max}
-          {level === 'over' ? ' — oltre soglia' : level === 'full' ? ' — reparto al limite' : ''}
-          {pending > 0 && <span className="block text-xs">{pending} {pending === 1 ? 'richiesta' : 'richieste'} ancora da approvare</span>}
-        </div>
-
-        {n === 0 ? (
-          <p className="mt-4 text-center text-sm text-slate-500">Nessun assente: tutto il reparto è in servizio.</p>
-        ) : (
-          <ul className="mt-3 divide-y divide-slate-100 dark:divide-slate-800" data-testid="abs-list">
-            {absentees.map(({ employee: e, request: r }) => {
-              const code = shifts[e.id]?.[weekDayOf(selected)];
-              return (
-                <li key={e.id} className="flex items-start justify-between gap-3 py-2.5">
-                  <div className="min-w-0">
-                    <p className="truncate text-sm font-medium">{e.name}</p>
-                    <p className="truncate text-xs text-slate-500">
-                      <span className="font-mono">{e.code}</span> · {e.role}
-                      {code && SHIFTS[code].working ? ` · turno ${SHIFTS[code].label}` : ''}
-                    </p>
-                    {r && <p className="text-xs text-slate-500">{r.startDate === r.endDate ? formatDate(r.startDate) : `dal ${formatDate(r.startDate)} al ${formatDate(r.endDate)}`}</p>}
-                  </div>
-                  <div className="flex shrink-0 flex-col items-end gap-1">
-                    <Badge tone={r?.type === 'Malattia' || (!r && e.status === 'Malattia') ? 'red' : 'violet'}>{r?.type ?? (isAbsentStatus(e) ? e.status : 'Assente')}</Badge>
-                    {r && <StatusBadge status={r.status} />}
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-        )}
+        <DayDetail day={selected} today={today} roster={roster} groups={groups} absentees={absentees} max={max} canPrev={selected > minDay} canNext={selected < maxDay} onStep={stepDay} />
       </section>
+
+      <Modal open={sheet} title="Assenti per turno" onClose={() => setSheet(false)}>
+        <div className="touch-pan-y" data-testid="abs-day-sheet" {...daySwipe}>
+          <DayDetail day={selected} today={today} roster={roster} groups={groups} absentees={absentees} max={max} canPrev={selected > minDay} canNext={selected < maxDay} onStep={stepDay} testPrefix="sheet-" />
+        </div>
+      </Modal>
     </div>
+  );
+}
+
+/** Intestazione del giorno, riepilogo e divisione per turno con i nomi degli assenti */
+function DayDetail({ day, today, roster, groups, absentees, max, canPrev, canNext, onStep, testPrefix = '' }: {
+  day: string;
+  today: string;
+  roster: Employee[];
+  groups: ShiftGroup[];
+  absentees: Absentee[];
+  max: number;
+  canPrev: boolean;
+  canNext: boolean;
+  onStep: (step: 1 | -1) => void;
+  testPrefix?: string;
+}) {
+  const n = absentees.length;
+  const level = n > max ? 'over' : n > 0 && n >= max ? 'full' : 'free';
+  const pending = absentees.filter((a) => a.request?.status === 'In attesa').length;
+  const info = new Map(absentees.map((a) => [a.employee.id, a]));
+  const t = (id: string) => `${testPrefix}${id}`;
+
+  return (
+    <>
+      <div className="flex items-center justify-between gap-2">
+        <Button size="sm" variant="secondary" aria-label="Giorno precedente" data-testid={t('abs-prev-day')} disabled={!canPrev} onClick={() => onStep(-1)}>‹</Button>
+        <div className="min-w-0 text-center">
+          <p className="font-semibold capitalize" data-testid={t('abs-selected')} aria-live="polite">{longDay(day)}</p>
+          {day === today ? <p className="text-xs text-brand-600">Oggi</p> : day < today ? <p className="text-xs text-slate-500">Giorno passato</p> : null}
+        </div>
+        <Button size="sm" variant="secondary" aria-label="Giorno successivo" data-testid={t('abs-next-day')} disabled={!canNext} onClick={() => onStep(1)}>›</Button>
+      </div>
+
+      <div className={cx('mt-3 rounded-xl px-3 py-2 text-sm', level === 'over' ? 'bg-rose-50 text-rose-800 dark:bg-rose-950/40 dark:text-rose-200' : level === 'full' ? 'bg-amber-50 text-amber-900 dark:bg-amber-950/40 dark:text-amber-200' : 'bg-slate-50 text-slate-700 dark:bg-slate-800/60 dark:text-slate-200')} data-testid={t('abs-summary')}>
+        <strong className="tabular-nums">{n}</strong> assenti su <strong className="tabular-nums">{roster.length}</strong> operatori · in servizio {roster.length - n} · massimo {max}
+        {level === 'over' ? ' — oltre soglia' : level === 'full' ? ' — reparto al limite' : ''}
+        {pending > 0 && <span className="block text-xs">{pending} {pending === 1 ? 'richiesta' : 'richieste'} ancora da approvare</span>}
+      </div>
+
+      <div className="mt-3 space-y-2.5" data-testid={t('abs-shifts')}>
+        {groups.map((g) => (
+          <section key={g.code} className="rounded-xl border border-slate-200 p-3 dark:border-slate-700" data-testid={t(`abs-shift-${g.code}`)}>
+            <header className="flex items-center justify-between gap-2">
+              <span className="flex min-w-0 items-center gap-2">
+                {g.code !== 'OFF' ? <span className={cx('rounded-md px-1.5 py-0.5 text-xs font-semibold ring-1 ring-inset', SHIFT_STYLE[g.code])}>{g.code}</span> : null}
+                <span className="truncate text-sm font-semibold">{g.label}</span>
+                {g.hours && <span className="text-xs tabular-nums text-slate-500">{g.hours}</span>}
+              </span>
+              <span className="shrink-0 text-xs tabular-nums text-slate-600 dark:text-slate-300">
+                {g.code === 'OFF' ? `${g.absent.length} assenti` : <>in servizio <strong>{g.planned.length - g.absent.length}</strong>/{g.planned.length}</>}
+              </span>
+            </header>
+            {g.absent.length === 0 ? (
+              <p className="mt-1.5 text-xs text-emerald-700 dark:text-emerald-400">Nessun assente nel turno.</p>
+            ) : (
+              <ul className="mt-2 divide-y divide-slate-100 dark:divide-slate-800" data-testid={t('abs-list')}>
+                {g.absent.map((e) => {
+                  const r = info.get(e.id)?.request;
+                  return (
+                    <li key={e.id} className="flex items-start justify-between gap-3 py-2" data-testid="abs-name">
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-medium">{e.name}</p>
+                        <p className="truncate text-xs text-slate-500"><span className="font-mono">{e.code}</span> · {e.role}</p>
+                        {r && <p className="text-xs text-slate-500">{r.startDate === r.endDate ? formatDate(r.startDate) : `dal ${formatDate(r.startDate)} al ${formatDate(r.endDate)}`}</p>}
+                      </div>
+                      <div className="flex shrink-0 flex-col items-end gap-1">
+                        <Badge tone={r?.type === 'Malattia' || (!r && e.status === 'Malattia') ? 'red' : 'violet'}>{r?.type ?? (isAbsentStatus(e) ? e.status : 'Assente')}</Badge>
+                        {r && <StatusBadge status={r.status} />}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </section>
+        ))}
+        {groups.length === 0 && <p className="text-center text-sm text-slate-500">Nessun operatore nel reparto.</p>}
+      </div>
+    </>
   );
 }

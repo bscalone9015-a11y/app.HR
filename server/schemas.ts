@@ -6,6 +6,7 @@ import { ROLES } from '../src/domain/permissions';
 import {
   DEPARTMENT_IDS,
   EMPLOYEE_STATUSES,
+  ANOMALY_KINDS,
   JUSTIFICATION_REASONS,
   LEAVE_TYPES,
   SHIFT_CODES,
@@ -42,7 +43,7 @@ export const leaveDecisionSchema = decisionSchema.extend({ reason: z.string().ma
 export const justificationSchema = z.object({
   employeeId: id,
   date: isoDate,
-  anomaly: z.enum(['Mancata Uscita', 'Mancato Ingresso']),
+  anomaly: z.enum(ANOMALY_KINDS),
   reason: z.enum(JUSTIFICATION_REASONS),
   actualTime: hhmm,
   notes: z.string().max(500).default(''),
@@ -145,17 +146,8 @@ export const onboardingSchema = z.object({
       certs: z.array(z.enum(CERTIFICATIONS)).max(CERTIFICATIONS.length).transform((c) => [...new Set(c)]),
     })
     .optional(),
-  newOperators: z
-    .array(
-      z.object({
-        code: employeeCode,
-        name: z.string().trim().min(2, 'Nome obbligatorio').max(120),
-        role: text('Mansione'),
-      }),
-    )
-    .max(50)
-    .default([])
-    .refine((ops) => new Set(ops.map((o) => o.code)).size === ops.length, 'Matricole ripetute tra i nuovi operatori'),
+  /** Caporeparto e capoturno: reparto a cui sono assegnati */
+  department: z.enum(DEPARTMENT_IDS).optional(),
 });
 
 /** Primo messaggio di errore leggibile di una validazione fallita */

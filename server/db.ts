@@ -22,6 +22,7 @@ import type {
   WeekPlan,
 } from '../src/domain/types';
 import type { SeedData } from '../src/domain/seed';
+import type { Role } from '../src/domain/permissions';
 
 // Caricato con require: Vite/Vitest riscrivono `node:sqlite` in `sqlite` e non lo risolvono
 const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
@@ -209,6 +210,33 @@ export const MIGRATIONS: string[] = [
   UPDATE employees SET role = 'Operatore Pressa Taglio' WHERE role = 'Addetto Taglio';
   UPDATE departments SET roles = REPLACE(roles, '"Addetto Taglio"', '"Operatore Pressa Taglio"');
   `,
+  // v7 — ruolo Capoturno (stesso perimetro di reparto del caporeparto, senza decisioni sui permessi)
+  `
+  CREATE TABLE sessions_v7 AS SELECT * FROM sessions;
+  CREATE TABLE users_v7 (
+    id            TEXT PRIMARY KEY,
+    username      TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    display_name  TEXT NOT NULL,
+    password_hash TEXT NOT NULL,
+    role          TEXT NOT NULL CHECK (role IN ('DIPENDENTE','CAPOREPARTO','CAPOTURNO','HR')),
+    employee_id   TEXT REFERENCES employees(id) ON DELETE SET NULL,
+    department    TEXT REFERENCES departments(id),
+    active        INTEGER NOT NULL DEFAULT 1,
+    created_at    TEXT NOT NULL,
+    phone         TEXT,
+    email         TEXT,
+    onboarded_at  TEXT,
+    CHECK (role <> 'DIPENDENTE' OR employee_id IS NOT NULL),
+    CHECK (role NOT IN ('CAPOREPARTO','CAPOTURNO') OR department IS NOT NULL)
+  );
+  INSERT INTO users_v7 (id, username, display_name, password_hash, role, employee_id, department, active, created_at, phone, email, onboarded_at)
+    SELECT id, username, display_name, password_hash, role, employee_id, department, active, created_at, phone, email, onboarded_at FROM users;
+  DROP TABLE users;
+  ALTER TABLE users_v7 RENAME TO users;
+  CREATE UNIQUE INDEX idx_users_employee ON users(employee_id) WHERE employee_id IS NOT NULL;
+  INSERT OR IGNORE INTO sessions SELECT * FROM sessions_v7;
+  DROP TABLE sessions_v7;
+  `,
 ];
 
 export interface UserRecord {
@@ -216,7 +244,7 @@ export interface UserRecord {
   username: string;
   displayName: string;
   passwordHash: string;
-  role: 'DIPENDENTE' | 'CAPOREPARTO' | 'HR';
+  role: Role;
   employeeId?: string;
   department?: DepartmentId;
   active: boolean;
@@ -539,6 +567,8 @@ export const repo = {
   /** Allinea il reparto di un caporeparto o il nome visualizzato */
   updateUserProfile: (db: Db, id: string, displayName: string, department?: string) =>
     db.prepare('UPDATE users SET display_name = ?, department = ? WHERE id = ?').run(displayName, department ?? null, id),
+  /** Nome del caporeparto mostrato sul reparto */
+  setDepartmentLead: (db: Db, id: string, lead: string) => db.prepare('UPDATE departments SET lead = ? WHERE id = ?').run(lead, id),
 
   insertSession: (db: Db, tokenHash: string, userId: string, createdAt: string, expiresAt: string) =>
     db.prepare('INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)').run(tokenHash, userId, createdAt, expiresAt),

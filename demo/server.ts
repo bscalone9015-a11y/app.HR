@@ -44,13 +44,13 @@ import { AppError, createServices, type ServiceResult } from '../server/services
 import { DatabaseSync, loadSqlite } from './sqlite';
 
 /** Versione dei dati demo: se cambia, i dati salvati nel browser vengono rigenerati */
-const DATA_VERSION = 'v7';
+const DATA_VERSION = 'v8';
 const DB_KEY = `workshift-demo-db-${DATA_VERSION}`;
 const VERSION_KEY = `workshift-demo-version-${DATA_VERSION}`;
 const TOKEN_KEY = `workshift-demo-session-${DATA_VERSION}`;
 /** Numero di salvataggi: ogni scheda si riallinea se un'altra ha salvato dopo di lei */
 const REV_KEY = `workshift-demo-rev-${DATA_VERSION}`;
-const OLD_KEYS = ['workshift-demo-db', 'workshift-demo-version', 'workshift-demo-rev', ...['v3', 'v4', 'v5', 'v6'].flatMap((v) => ['db', 'version', 'rev', 'session'].map((k) => `workshift-demo-${k}-${v}`))];
+const OLD_KEYS = ['workshift-demo-db', 'workshift-demo-version', 'workshift-demo-rev', ...['v3', 'v4', 'v5', 'v6', 'v7'].flatMap((v) => ['db', 'version', 'rev', 'session'].map((k) => `workshift-demo-${k}-${v}`))];
 
 const store = {
   get: (s: Storage | undefined, k: string) => {
@@ -146,6 +146,11 @@ export async function startDemoServer() {
   persist();
 
   const today = () => toISODate(clock());
+  /** L'utente come è ora nel database (es. reparto scelto nel questionario) */
+  const freshUser = (user: SessionUser): SessionUser => {
+    const u = repo.user(db, user.id);
+    return u ? toSessionUser(u) : user;
+  };
   const snapshotFor = (user: SessionUser): Snapshot =>
     scopeSnapshot(loadState(db), version, user, today(), user.employeeId ? repo.notificationsFor(db, user.employeeId) : []);
 
@@ -171,7 +176,7 @@ export async function startDemoServer() {
   };
   const mutation = (actor: SessionUser, out: ServiceResult, status = 200): Out => {
     changed();
-    const body: MutationResponse = { ok: true, notice: out.notice, result: out.result, state: snapshotFor(actor) };
+    const body: MutationResponse = { ok: true, notice: out.notice, result: out.result, state: snapshotFor(freshUser(actor)) };
     return json(body, status);
   };
   const hrKpis = (query: Record<string, string>) => {

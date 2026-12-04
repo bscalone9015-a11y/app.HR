@@ -4,11 +4,12 @@
 // ---------------------------------------------------------------------------
 import type { DepartmentId, Employee } from './types';
 
-export const ROLES = ['DIPENDENTE', 'CAPOREPARTO', 'HR'] as const;
+export const ROLES = ['DIPENDENTE', 'CAPOTURNO', 'CAPOREPARTO', 'HR'] as const;
 export type Role = (typeof ROLES)[number];
 
 export const ROLE_LABEL: Record<Role, string> = {
   DIPENDENTE: 'Dipendente',
+  CAPOTURNO: 'Capoturno',
   CAPOREPARTO: 'Caporeparto',
   HR: 'HR',
 };
@@ -62,6 +63,9 @@ const LEAD_CAPS: Capability[] = [
 export const ROLE_CAPABILITIES: Record<Role, readonly Capability[]> = {
   DIPENDENTE: [],
   CAPOREPARTO: LEAD_CAPS,
+  // Capoturno: stesso perimetro del caporeparto, ma i permessi e i congedi li decide solo il caporeparto.
+  // Giustifica ritardi/mancate timbrature e straordinari.
+  CAPOTURNO: LEAD_CAPS.filter((c) => c !== 'leave.decide'),
   HR: CAPABILITIES,
 };
 
@@ -73,7 +77,7 @@ export interface SessionUser {
   role: Role;
   /** Lavoratore collegato (obbligatorio per DIPENDENTE) */
   employeeId?: string;
-  /** Reparto gestito (obbligatorio per CAPOREPARTO) */
+  /** Reparto gestito (obbligatorio per CAPOREPARTO e CAPOTURNO) */
   department?: DepartmentId;
   phone?: string;
   email?: string;
@@ -86,11 +90,14 @@ export const can = (user: Pick<SessionUser, 'role'> | null | undefined, cap: Cap
 
 /** Il reparto rientra nel perimetro dell'utente? */
 export const canAccessDepartment = (user: SessionUser, dept: DepartmentId): boolean =>
-  can(user, 'departments.all') || (user.role === 'CAPOREPARTO' && user.department === dept);
+  can(user, 'departments.all') || (isDeptLead(user.role) && user.department === dept);
+
+/** Ruoli legati a un reparto (caporeparto e capoturno) */
+export const isDeptLead = (role: Role): boolean => role === 'CAPOREPARTO' || role === 'CAPOTURNO';
 
 /**
  * L'utente può operare su questo lavoratore?
- * HR: tutti · Caporeparto: lavoratori del proprio reparto · Dipendente: solo se stesso.
+ * HR: tutti · Caporeparto/Capoturno: lavoratori del proprio reparto · Dipendente: solo se stesso.
  */
 export const canActOnEmployee = (user: SessionUser, employee: Pick<Employee, 'id' | 'department'>): boolean =>
   user.role === 'DIPENDENTE' ? user.employeeId === employee.id : canAccessDepartment(user, employee.department);

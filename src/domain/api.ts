@@ -178,13 +178,6 @@ export interface OnboardingProfile {
   certs: string[];
 }
 
-/** Operatore mancante segnalato dal caporeparto */
-export interface NewOperatorInput {
-  code: string;
-  name: string;
-  role: string;
-}
-
 export interface OnboardingInput {
   firstName: string;
   lastName: string;
@@ -192,6 +185,6 @@ export interface OnboardingInput {
   email: string;
   /** Solo dipendente */
   profile?: OnboardingProfile;
-  /** Solo caporeparto: operatori da aggiungere al listone del reparto */
-  newOperators?: NewOperatorInput[];
+  /** Caporeparto e capoturno: reparto a cui sono assegnati */
+  department?: DepartmentId;
 }
