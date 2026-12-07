@@ -287,9 +287,9 @@ describe('ritardi e divisione per turno', () => {
     expect(groups[0]!.hours).toBe('06:00–14:00');
   });
 
-  it('il capoturno ha i permessi del caporeparto tranne le decisioni sui permessi', () => {
-    expect(can({ role: 'CAPOTURNO' }, 'leave.decide')).toBe(false);
-    for (const c of ['justification.decide', 'overtime.decide', 'absences.view', 'roster.manage', 'shifts.manage'] as const) expect(can({ role: 'CAPOTURNO' }, c)).toBe(true);
+  it('il capoturno: niente permessi, straordinari, analytics e listone', () => {
+    for (const c of ['leave.decide', 'overtime.decide', 'analytics.view', 'roster.manage'] as const) expect(can({ role: 'CAPOTURNO' }, c)).toBe(false);
+    for (const c of ['justification.decide', 'absences.view', 'shifts.manage', 'attendance.view'] as const) expect(can({ role: 'CAPOTURNO' }, c)).toBe(true);
     expect(can({ role: 'CAPOREPARTO' }, 'leave.decide')).toBe(true);
   });
 });

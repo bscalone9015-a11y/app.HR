@@ -254,6 +254,11 @@ export const MIGRATIONS: string[] = [
   `
   ALTER TABLE employees ADD COLUMN indirect INTEGER NOT NULL DEFAULT 0;
   `,
+  // v10 — il capoturno guida una squadra: turno Mattino lun–ven al posto del Giornaliero
+  `
+  UPDATE shifts SET code = 'M'
+   WHERE code = 'G' AND employee_id IN (SELECT employee_id FROM users WHERE role = 'CAPOTURNO' AND employee_id IS NOT NULL);
+  `,
 ];
 
 export interface BiometricCredential {

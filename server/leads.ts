@@ -20,8 +20,8 @@ export const PAYROLL_DEFAULTS = {
 export const nextEmployeeCodeIn = (db: Db) =>
   `EMP-${repo.employees(db).reduce((m, e) => Math.max(m, Number(e.code.replace(/\D/g, '')) || 0), 89000) + 1}`;
 
-/** Turno giornaliero lun–ven per il personale indiretto */
-const LEAD_PLAN: WeekPlan = { Lun: 'G', Mar: 'G', Mer: 'G', Gio: 'G', Ven: 'G', Sab: 'R', Dom: 'R' };
+/** Turno iniziale lun–ven: giornaliero per il caporeparto, Mattino per il capoturno (guida quella squadra) */
+const leadPlan = (c: 'G' | 'M'): WeekPlan => ({ Lun: c, Mar: c, Mer: c, Gio: c, Ven: c, Sab: 'R', Dom: 'R' });
 
 /**
  * Garantisce che un caporeparto/capoturno abbia la sua scheda lavoratore (indiretta) nel reparto
@@ -67,7 +67,7 @@ export function linkLeadEmployee(db: Db, user: UserRecord, at: string): Employee
     indirect: true,
   };
   repo.upsertEmployee(db, employee);
-  for (const [day, c] of Object.entries(LEAD_PLAN)) if (c) repo.setShift(db, employee.id, day as WeekDay, c);
+  for (const [day, c] of Object.entries(leadPlan(user.role === 'CAPOTURNO' ? 'M' : 'G'))) if (c) repo.setShift(db, employee.id, day as WeekDay, c);
   repo.setUserEmployee(db, user.id, employee.id);
   return employee;
 }

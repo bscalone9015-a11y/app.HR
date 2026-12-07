@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { AbsenteeismMeter } from '../../components/AbsenteeismMeter';
 import { PageHeader, PageTiles } from '../../components/PageTiles';
 import { Card, cx, inputCls, StatTile } from '../../components/ui/primitives';
-import { can, type Capability, type SessionUser } from '../../domain/permissions';
+import { can, isDeptLead, type Capability, type Role, type SessionUser } from '../../domain/permissions';
 import { ABSENCE_THRESHOLD } from '../../domain/constants';
 import { detectOvertime, isAutoRejected } from '../../domain/rules';
 import type { DepartmentId } from '../../domain/types';
@@ -17,13 +17,15 @@ import { OvertimePanel } from './OvertimePanel';
 import { RosterPanel } from './RosterPanel';
 import { ScanStationPanel } from './ScanStationPanel';
 import { ShiftPlanner } from './ShiftPlanner';
+import { TeamPanel } from './TeamPanel';
 import { UsersPanel } from './UsersPanel';
 
 /** Sezioni della vista di gestione, ciascuna legata a un permesso */
 export const TABS = [
   { id: 'approvals', label: 'Permessi & Giustificative', cap: 'justification.decide', icon: '✓', desc: 'Richieste di ferie, permessi e giustificative da decidere' },
   { id: 'calendar', label: 'Calendario assenze', cap: 'absences.view', icon: '📅', desc: 'Chi è assente giorno per giorno, divisi per turno' },
-  { id: 'machines', label: 'Macchine live', cap: 'attendance.view', icon: '⚙', desc: 'Operatori al totem delle macchine in questo momento' },
+  { id: 'machines', label: 'Macchine', cap: 'attendance.view', icon: '⚙', desc: 'Postazioni del reparto e verifiche live dei lavoratori' },
+  { id: 'team', label: 'La mia squadra', cap: 'attendance.view', only: ['CAPOTURNO'], icon: '👥', desc: 'Lavoratori del reparto nel tuo turno' },
   { id: 'roster', label: 'Listone Reparto', cap: 'roster.manage', icon: '👥', desc: 'Lavoratori, mansioni, abilitazioni e stato' },
   { id: 'overtime', label: 'Straordinari', cap: 'overtime.decide', icon: '⏱', desc: 'Ore oltre turno da approvare' },
   { id: 'checks', label: 'Doppio Check', cap: 'attendance.view', icon: '⇄', desc: 'Tornello + totem macchina (capi: solo tornello)' },
@@ -32,7 +34,7 @@ export const TABS = [
   { id: 'hr', label: 'HR & Paghe', cap: 'payroll.view', icon: '€', desc: 'Ore, voci paga ed esportazioni' },
   { id: 'analytics', label: 'Analytics', cap: 'analytics.view', icon: '📊', desc: 'Andamento assenze e presenze' },
   { id: 'users', label: 'Utenti & Accessi', cap: 'users.manage', icon: '🔑', desc: 'Crea, modifica ed elimina gli account' },
-] as const satisfies readonly { id: string; label: string; cap: Capability; icon: string; desc: string }[];
+] as const satisfies readonly { id: string; label: string; cap: Capability; icon: string; desc: string; only?: readonly Role[] }[];
 type TabId = (typeof TABS)[number]['id'];
 export const isManagerPage = (id: string | null): id is TabId => TABS.some((t) => t.id === id);
 
@@ -47,7 +49,7 @@ export function ManagerView({ user, page = null, onOpen, title }: { user: Sessio
   const absenteeism = useApp((s) => s.stats.absenteeism);
 
   const allDepartments = can(user, 'departments.all');
-  const tabs = TABS.filter((t) => can(user, t.cap));
+  const tabs = TABS.filter((t) => can(user, t.cap) && (!('only' in t) || (t.only as readonly Role[]).includes(user.role)));
   const [deptId, setDeptId] = useState<DepartmentId | undefined>(user.department ?? departments[0]?.id);
 
   // il caporeparto resta sempre sul proprio reparto
@@ -79,21 +81,29 @@ export function ManagerView({ user, page = null, onOpen, title }: { user: Sessio
     return (
     <div className="space-y-4" data-testid="manager-home">
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-        <Card className="lg:col-span-1">
-          <label htmlFor="dept-select" className="mb-1 block text-xs font-medium uppercase tracking-wide text-slate-500">Reparto</label>
-          {deptPicker ?? (
-            <p id="dept-select" data-testid="dept-locked" className="rounded-lg bg-slate-100 px-3 py-2 text-sm font-semibold dark:bg-slate-800">{deptId}</p>
-          )}
-          <p className="mt-3 text-sm text-slate-600 dark:text-slate-400">Caporeparto: <strong className="text-slate-900 dark:text-slate-100">{department.lead}</strong></p>
-          {user.role === 'CAPOTURNO' && <p className="text-sm text-slate-600 dark:text-slate-400" data-testid="shift-lead">Capoturno: <strong className="text-slate-900 dark:text-slate-100">{user.displayName}</strong></p>}
-          <p className="text-sm text-slate-600 dark:text-slate-400">Postazioni: <span className="font-mono text-xs">{department.stations.join(', ')}</span></p>
-          <div className="mt-4"><AbsenteeismMeter snap={snap} compact /></div>
-          <p className="mt-1 text-xs text-slate-500">{snap.absent}/{snap.total} assenti</p>
-        </Card>
+        {isDeptLead(user.role) ? (
+          // caporeparto e capoturno: solo la soglia massima di assenti con la barra
+          <Card className="lg:col-span-1" title="Assenti oggi" subtitle={`Massimo ${snap.max} assenti al giorno (soglia ${ABSENCE_THRESHOLD}%)`}>
+            <div data-testid="lead-threshold"><AbsenteeismMeter snap={snap} compact /></div>
+            <p className="mt-1 text-xs text-slate-500">{snap.absent}/{snap.total} assenti</p>
+          </Card>
+        ) : (
+          <Card className="lg:col-span-1">
+            <label htmlFor="dept-select" className="mb-1 block text-xs font-medium uppercase tracking-wide text-slate-500">Reparto</label>
+            {deptPicker ?? (
+              <p id="dept-select" data-testid="dept-locked" className="rounded-lg bg-slate-100 px-3 py-2 text-sm font-semibold dark:bg-slate-800">{deptId}</p>
+            )}
+            <p className="mt-3 text-sm text-slate-600 dark:text-slate-400">Caporeparto: <strong className="text-slate-900 dark:text-slate-100">{department.lead}</strong></p>
+            {user.role === 'CAPOTURNO' && <p className="text-sm text-slate-600 dark:text-slate-400" data-testid="shift-lead">Capoturno: <strong className="text-slate-900 dark:text-slate-100">{user.displayName}</strong></p>}
+            <p className="text-sm text-slate-600 dark:text-slate-400">Postazioni: <span className="font-mono text-xs">{department.stations.join(', ')}</span></p>
+            <div className="mt-4"><AbsenteeismMeter snap={snap} compact /></div>
+            <p className="mt-1 text-xs text-slate-500">{snap.absent}/{snap.total} assenti</p>
+          </Card>
+        )}
         <div className="grid grid-cols-2 gap-3 lg:col-span-2">
           <StatTile label="Operatori" value={roster} hint={`Max ${snap.max} assenti al giorno (soglia ${ABSENCE_THRESHOLD}%)`} />
           <StatTile label="Richieste in attesa" value={counters.pendingReq} hint={`${counters.pendingJust} giustificative da verificare`} tone={counters.pendingReq ? 'warning' : undefined} />
-          <StatTile label="Straordinari da approvare" value={counters.overtime} />
+          {can(user, 'overtime.decide') && <StatTile label="Straordinari da approvare" value={counters.overtime} />}
           <StatTile label="Rifiuti automatici" value={counters.autoRejected} tone={counters.autoRejected ? 'critical' : undefined} hint="Soglia 10% o preavviso insufficiente" />
         </div>
       </div>
@@ -124,6 +134,7 @@ export function ManagerView({ user, page = null, onOpen, title }: { user: Sessio
       {active === 'hr' && <HrPayrollPanel deptId={deptId} />}
       {active === 'analytics' && <AnalyticsPanel deptId={deptId} companyWide={allDepartments} />}
       {active === 'users' && <UsersPanel />}
+      {active === 'team' && <TeamPanel deptId={deptId} leadEmployeeId={user.employeeId} />}
       </div>
     </div>
   );

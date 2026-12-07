@@ -63,9 +63,9 @@ const LEAD_CAPS: Capability[] = [
 export const ROLE_CAPABILITIES: Record<Role, readonly Capability[]> = {
   DIPENDENTE: [],
   CAPOREPARTO: LEAD_CAPS,
-  // Capoturno: stesso perimetro del caporeparto, ma i permessi e i congedi li decide solo il caporeparto.
-  // Giustifica ritardi/mancate timbrature e straordinari.
-  CAPOTURNO: LEAD_CAPS.filter((c) => c !== 'leave.decide'),
+  // Capoturno: stesso reparto del caporeparto, ma permessi e congedi li decide solo il caporeparto.
+  // Niente straordinari, analytics e listone: vede la squadra del suo turno. Giustifica ritardi e mancate timbrature.
+  CAPOTURNO: LEAD_CAPS.filter((c) => !(['leave.decide', 'overtime.decide', 'analytics.view', 'roster.manage'] as Capability[]).includes(c)),
   HR: CAPABILITIES,
 };
 

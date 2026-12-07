@@ -38,20 +38,24 @@ operazione è verificata lato server (403 se non consentita).
 
 | Funzione | Dipendente | Capoturno | Caporeparto | HR |
 |---|:-:|:-:|:-:|:-:|
-| Proprio profilo, saldi, turni e storico richieste | ✅ | — | — | ✅ (di tutti) |
+| Proprio badge QR, profilo, turni e storico richieste | ✅ | ✅ (solo tornello) | ✅ (solo tornello) | ✅ (di tutti) |
 | Inviare richieste di assenza e giustificative (per sé) | ✅ | ✅ (reparto) | ✅ (reparto) | ✅ |
 | Approvare / rifiutare permessi e congedi | — | — (sola lettura) | ✅ proprio reparto | ✅ |
 | Giustificare ritardi e mancate timbrature | — | ✅ proprio reparto | ✅ proprio reparto | ✅ |
-| Approvare / rifiutare straordinari | — | ✅ proprio reparto | ✅ proprio reparto | ✅ |
+| Approvare / rifiutare straordinari | — | — | ✅ proprio reparto | ✅ |
 | Gestire e modificare i turni | — | ✅ proprio reparto | ✅ proprio reparto | ✅ |
-| Listone: aggiungere / modificare lavoratori | — | ✅ senza dati paga | ✅ senza dati paga | ✅ con dati paga |
-| Calendario assenze, macchine live, doppio check, analytics | — | ✅ proprio reparto | ✅ proprio reparto | ✅ tutti i reparti |
+| Listone: aggiungere / modificare lavoratori | — | — (vede solo la squadra del suo turno) | ✅ senza dati paga | ✅ con dati paga |
+| Calendario assenze, Macchine (postazioni e verifiche live), doppio check | — | ✅ proprio reparto | ✅ proprio reparto | ✅ tutti i reparti |
+| Analytics | — | — | ✅ proprio reparto | ✅ tutti i reparti |
 | Gestione timbrature QR (tornello + totem) | — | — | — | ✅ |
 | HR & Paghe: KPI ed export CSV/JSON | — | — | — | ✅ |
 | Gestione account (crea, disattiva, reimposta password) | — | — | — | ✅ |
 
-Il **capoturno** ha lo stesso perimetro del caporeparto del suo reparto, ma non decide permessi e congedi:
-le richieste le vede in sola lettura e restano al caporeparto.
+Il **capoturno** lavora nel reparto del caporeparto ma non decide permessi, congedi e straordinari, non vede
+analytics e non modifica il listone: al posto del listone ha **La mia squadra**, i lavoratori del reparto pianificati
+nel suo stesso turno (di base Mattino lun–ven, modificabile dai Turni).
+Nella home di caporeparto e capoturno la scheda del reparto mostra solo la soglia massima di assenti con la barra;
+le postazioni sono nella pagina **Macchine**, insieme alle verifiche live dei lavoratori (tornello e totem).
 
 Il dipendente vede il proprio badge QR ma non può simulare timbrature: le scansioni le registra la postazione HR.
 Ognuno può cambiare la propria password dal menu utente.
@@ -59,7 +63,7 @@ Ognuno può cambiare la propria password dal menu utente.
 **Caporeparto e capoturno sono indiretti produttivi**: anche loro timbrano ingresso e uscita, quindi hanno un
 codice dipendente e il badge QR, ma **solo al tornello** (nessun check al totem macchina). Il collegamento è
 automatico (avvio, creazione o modifica dell'account). Non contano nella soglia del 10% e non compaiono in
-"Macchine live"; nel Doppio Check il totem risulta "Non richiesto". Nessuno decide le proprie richieste: quelle
+"Macchine"; nel Doppio Check il totem risulta "Non richiesto". Nessuno decide le proprie richieste: quelle
 del capoturno le decide il caporeparto, quelle del caporeparto l'ufficio HR.
 
 **Home a pulsanti**: dopo il login compare subito il badge QR, poi un pulsante per ogni funzione che apre la
@@ -219,7 +223,7 @@ richiedono la sessione.
   censito senza accesso, spostato nel reparto scelto.
 - **Postazioni dal QR del totem**: la postazione non si dichiara né nel questionario né alla creazione dell'accesso.
   La assegna la scansione del QR al totem macchina (2° check): l'ultima scansione aggiorna la postazione del listone.
-- **Macchine live** (caporeparto e HR): per ogni macchina del reparto gli operatori che ci lavorano adesso (check al
+- **Macchine** (caporeparto, capoturno e HR): per ogni macchina del reparto gli operatori che ci lavorano adesso (check al
   totem di oggi e nessuna uscita dal tornello), da quanto tempo, chi è entrato dal tornello ma non è ancora in
   macchina e gli ultimi cambi macchina. Si aggiorna in tempo reale a ogni scansione; nel listone, sotto ogni nome,
   compare la macchina su cui l'operatore lavora in quel momento.
@@ -263,7 +267,7 @@ richiedono la sessione.
 | Capoturno | `capoturno.presse` › Permessi & Giustificative: permessi in sola lettura, Ritardi da giustificare → Giustifica ritardo (Matteo Marino) |
 | Nuovo dipendente | `hr.admin` › Utenti & Accessi › Nuovo accesso → Dipendente → domande → compare nel listone del reparto scelto |
 | Scheda lavoratore | `capo.presse` › Listone Reparto → tocca un nome → modifica cellulare o e-mail |
-| Macchine live | `capo.presse` › Macchine live; in un'altra finestra `hr.admin` › Timbrature QR → Totem Macchina → Simula scansione: l'operatore passa sotto la nuova macchina |
+| Macchine | `capo.presse` › Macchine; in un'altra finestra `hr.admin` › Timbrature QR → Totem Macchina → Simula scansione: l'operatore passa sotto la nuova macchina |
 | Calendario assenze | `capo.presse` › Calendario assenze → divisione per turni di oggi; tocca un giorno (sul telefono si apre il foglio) e scorri con ‹ › o swipe; tra 5 e 7 giorni lavorativi ci sono 2 assenti su 2 |
 | Notifiche | Dopo un rifiuto la campanella mostra il contatore; aprendola si vede il prossimo promemoria turno e il pulsante «Prova promemoria turno» |
 | Rifiuto live | Due finestre: `emp-89421` invia Ferie, `capo.presse` › Permessi → Rifiuta → al dipendente arriva subito la notifica |

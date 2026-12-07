@@ -284,13 +284,22 @@ describe('ruolo CAPOTURNO', () => {
     expect(ok.body.state.justifications.find((j) => j.id === sent.body.result!.id)?.status).toBe('Approvato');
   });
 
-  it('approva gli straordinari del reparto', async () => {
+  it('non decide gli straordinari e non modifica il listone', async () => {
     const turno = await as('capoturno.laser');
     const s = await turno.state();
     const ot = detectOvertime(s.employees, s.attendance, s.shifts, s.overtimeDecisions)[0]!;
     expect(ot).toBeDefined();
     const res = await turno.call('POST', `/overtime/${encodeURIComponent(ot.key)}/decision`, { decision: 'Approvato' });
-    expect(res.status).toBe(200);
+    expect(res.status).toBe(403);
+    expect(s.overtimeDecisions[ot.key]).toBeUndefined();
+  });
+
+  it('guida la squadra del turno Mattino lun–ven', async () => {
+    const s = await (await as('capoturno.laser')).state();
+    const me = s.employees.find((e) => e.indirect && e.role === 'Capoturno')!;
+    expect(s.shifts[me.id]?.Lun).toBe('M');
+    const capo = s.employees.find((e) => e.indirect && e.role === 'Caporeparto')!;
+    expect(s.shifts[capo.id]?.Lun).toBe('G');
   });
 });
 
@@ -889,7 +898,7 @@ describe('infrastruttura', () => {
       first.close();
       const second = openDatabase(path);
       expect((second.prepare('SELECT COUNT(*) AS n FROM users').get() as { n: number }).n).toBeGreaterThan(25);
-      expect((second.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(9);
+      expect((second.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(10);
       second.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -910,7 +919,7 @@ describe('infrastruttura', () => {
         INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES ('t1', 'u1', '2026-12-01', '2099-01-01');`);
       old.close();
       const migrated = openDatabase(path);
-      expect((migrated.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(9);
+      expect((migrated.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(10);
       expect(repo.requests(migrated).map((r) => [r.id, r.status])).toEqual([['r1', 'Rifiutato (Auto 10%)']]);
       // v6: mansione rinominata in reparti e listone
       expect(repo.departments(migrated)[0]).toEqual({ id: 'OFFICE', lead: 'Lead', roles: ['Operatore Pressa Taglio', 'Altro'], stations: [] });
