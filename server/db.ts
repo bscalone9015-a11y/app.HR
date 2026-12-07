@@ -250,6 +250,10 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX idx_biometric_user ON biometric_credentials(user_id);
   `,
+  // v9 — capi (caporeparto, capoturno) anche lavoratori: indiretti produttivi, solo tornello
+  `
+  ALTER TABLE employees ADD COLUMN indirect INTEGER NOT NULL DEFAULT 0;
+  `,
 ];
 
 export interface BiometricCredential {
@@ -349,6 +353,7 @@ const toEmployee = (r: Row): Employee => ({
   phone: str(r.phone),
   email: str(r.email),
   onboardedAt: str(r.onboarded_at),
+  ...(Number(r.indirect ?? 0) ? { indirect: true } : {}),
 });
 
 const toRequest = (r: Row): LeaveRequest => ({
@@ -462,19 +467,19 @@ export const repo = {
     db
       .prepare(
         `INSERT INTO employees (id, code, name, department, role, station, certs, status, monthly_hours, sickness_hours,
-           other_absence_hours, overtime_hours, vacation_hours, rol_hours, law104_hours, phone, email, onboarded_at, sort_order)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM employees)))
+           other_absence_hours, overtime_hours, vacation_hours, rol_hours, law104_hours, phone, email, onboarded_at, indirect, sort_order)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM employees)))
          ON CONFLICT(id) DO UPDATE SET code = excluded.code, name = excluded.name, department = excluded.department,
            role = excluded.role, station = excluded.station, certs = excluded.certs, status = excluded.status,
            monthly_hours = excluded.monthly_hours, sickness_hours = excluded.sickness_hours,
            other_absence_hours = excluded.other_absence_hours, overtime_hours = excluded.overtime_hours,
            vacation_hours = excluded.vacation_hours, rol_hours = excluded.rol_hours, law104_hours = excluded.law104_hours,
-           phone = excluded.phone, email = excluded.email, onboarded_at = excluded.onboarded_at`,
+           phone = excluded.phone, email = excluded.email, onboarded_at = excluded.onboarded_at, indirect = excluded.indirect`,
       )
       .run(
         e.id, e.code, e.name, e.department, e.role, e.station, JSON.stringify(e.certs), e.status, e.monthlyHours,
         e.sicknessHours, e.otherAbsenceHours, e.overtimeHours, e.balances.vacationHours, e.balances.rolHours,
-        e.balances.law104Hours, e.phone ?? null, e.email ?? null, e.onboardedAt ?? null, order ?? null,
+        e.balances.law104Hours, e.phone ?? null, e.email ?? null, e.onboardedAt ?? null, e.indirect ? 1 : 0, order ?? null,
       ),
 
   insertRequest: (db: Db, r: LeaveRequest) =>
@@ -610,6 +615,7 @@ export const repo = {
     db
       .prepare('UPDATE users SET display_name = ?, role = ?, department = ?, phone = ?, email = ? WHERE id = ?')
       .run(u.displayName, u.role, u.department ?? null, u.phone ?? null, u.email ?? null, u.id),
+  setUserEmployee: (db: Db, id: string, employeeId: string | undefined) => db.prepare('UPDATE users SET employee_id = ? WHERE id = ?').run(employeeId ?? null, id),
   deleteUser: (db: Db, id: string) => db.prepare('DELETE FROM users WHERE id = ?').run(id),
   /** Toglie il lavoratore dal listone con tutto il suo storico (dimissioni) */
   deleteEmployee: (db: Db, id: string) => {

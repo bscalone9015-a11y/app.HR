@@ -295,6 +295,49 @@ describe('ruolo CAPOTURNO', () => {
 });
 
 // ============================================================================
+describe('capi come indiretti produttivi', () => {
+  const leadOf = (s: Snapshot, role: string) => s.employees.find((e) => e.indirect && e.role === role && e.department === 'PRESSE HF+TAGLIO')!;
+
+  it('caporeparto e capoturno hanno un codice dipendente e timbrano solo al tornello', async () => {
+    const hr = await as('hr.admin');
+    const s = await hr.state();
+    const capo = leadOf(s, 'Caporeparto');
+    const turno = leadOf(s, 'Capoturno');
+    expect(capo.code).toMatch(/^EMP-\d+$/);
+    expect(turno.code).toMatch(/^EMP-\d+$/);
+    expect(capo.station).toBe('');
+    const tornello = await hr.call('POST', '/scans', { employeeId: turno.id, target: 'TORNELLO', token: 'ABCDEF123456' });
+    expect(tornello.status).toBe(201);
+    const totem = await hr.call('POST', '/scans', { employeeId: turno.id, target: 'TOTEM', token: 'ABCDEF123457', station: 'PRESSA-HF-04' });
+    expect(totem.status).toBe(400);
+    // la soglia del 10% conta solo gli operatori produttivi
+    const snap = s.stats.absenteeism['PRESSE HF+TAGLIO']!;
+    expect(snap.total).toBe(s.employees.filter((e) => e.department === 'PRESSE HF+TAGLIO' && !e.indirect).length);
+  });
+
+  it('le richieste del capoturno le decide il caporeparto, quelle del caporeparto HR', async () => {
+    const turnoC = await as('capoturno.presse');
+    const capoC = await as('capo.presse');
+    const hr = await as('hr.admin');
+    const s = await hr.state();
+    const turno = leadOf(s, 'Capoturno');
+    const capo = leadOf(s, 'Caporeparto');
+
+    const own = await turnoC.call<MutationResponse & { result?: { id: string } }>('POST', '/leave-requests', leave(turno.id));
+    expect(own.status).toBe(201);
+    const ok = await capoC.call('POST', `/leave-requests/${own.body.result!.id}/decision`, { decision: 'Approvato' });
+    expect(ok.status).toBe(200);
+
+    const mine = await capoC.call<MutationResponse & { result?: { id: string } }>('POST', '/leave-requests', leave(capo.id, { startDate: addDays(TODAY, 15), endDate: addDays(TODAY, 15) }));
+    expect(mine.status).toBe(201);
+    const self = await capoC.call('POST', `/leave-requests/${mine.body.result!.id}/decision`, { decision: 'Approvato' });
+    expect(self.status).toBe(403);
+    expect(self.body.notice?.message ?? self.body.notice?.title).toMatch(/HR/);
+    expect((await hr.call('POST', `/leave-requests/${mine.body.result!.id}/decision`, { decision: 'Approvato' })).status).toBe(200);
+  });
+});
+
+// ============================================================================
 describe('ruolo HR', () => {
   it('vede tutti i reparti e i lavoratori', async () => {
     const s = await (await as('hr.admin')).state();
@@ -397,7 +440,7 @@ describe('ruolo HR', () => {
     expect(account.username).toBe(worker?.code.toLowerCase()); // nome utente = matricola
     expect(created.body.state.employees.length).toBe(before.length + 1);
     expect(created.body.notice?.message).toMatch(/Aggiunto al listone MANUTENZIONE con matricola EMP-\d+/);
-    expect(created.body.state.stats.absenteeism.MANUTENZIONE?.total).toBe(before.filter((e) => e.department === 'MANUTENZIONE').length + 1);
+    expect(created.body.state.stats.absenteeism.MANUTENZIONE?.total).toBe(before.filter((e) => e.department === 'MANUTENZIONE' && !e.indirect).length + 1);
     // il nuovo dipendente entra e trova il questionario
     const giulia = await as(account.username, 'PasswordSicura1');
     expect((await giulia.call<MeResponse>('GET', '/auth/me')).body.user).toMatchObject({ onboarded: true, employeeId: worker?.id });
@@ -630,7 +673,8 @@ describe('regole di business', () => {
     const read = await emp.call('POST', '/notifications/read', {});
     expect(read.status).toBe(200);
     expect(read.body.state.notifications.every((n) => n.readAt)).toBe(true);
-    expect((await capo.call('POST', '/notifications/read', {})).status).toBe(403);
+    // l'HR non è un lavoratore: niente notifiche personali (i capi sì, timbrano anche loro)
+    expect((await (await as('hr.admin')).call('POST', '/notifications/read', {})).status).toBe(403);
   });
 
   it('invia il promemoria 10 minuti prima del turno, una sola volta e solo da lunedì a venerdì', () => {
@@ -845,7 +889,7 @@ describe('infrastruttura', () => {
       first.close();
       const second = openDatabase(path);
       expect((second.prepare('SELECT COUNT(*) AS n FROM users').get() as { n: number }).n).toBeGreaterThan(25);
-      expect((second.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(8);
+      expect((second.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(9);
       second.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -866,7 +910,7 @@ describe('infrastruttura', () => {
         INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES ('t1', 'u1', '2026-12-01', '2099-01-01');`);
       old.close();
       const migrated = openDatabase(path);
-      expect((migrated.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(8);
+      expect((migrated.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(9);
       expect(repo.requests(migrated).map((r) => [r.id, r.status])).toEqual([['r1', 'Rifiutato (Auto 10%)']]);
       // v6: mansione rinominata in reparti e listone
       expect(repo.departments(migrated)[0]).toEqual({ id: 'OFFICE', lead: 'Lead', roles: ['Operatore Pressa Taglio', 'Altro'], stations: [] });

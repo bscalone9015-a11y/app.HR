@@ -42,6 +42,7 @@ export function RosterPanel({ department, user }: { department: Department; user
                 <td className={`${td} font-mono text-xs`}>{e.code}</td>
                 <td className={`${td} font-medium`}>
                   <button type="button" data-testid={`worker-${e.id}`} onClick={() => openEdit(e)} className="font-medium text-brand-700 underline decoration-brand-300 underline-offset-2 hover:decoration-brand-700 dark:text-sky-300">{e.name}</button>
+                  {e.indirect && <Badge tone="violet" className="ml-2">Indiretto · solo tornello</Badge>}
                   {absent.has(e.id) && e.status !== 'Malattia' && e.status !== 'Assente / Permesso' && <Badge tone="amber" className="ml-2">assenza prog.</Badge>}
                   <LiveMachine station={liveStationOf(e.id, attendance, today)} last={e.station} />
                 </td>

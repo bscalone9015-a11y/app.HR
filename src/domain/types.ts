@@ -53,6 +53,11 @@ export interface Employee {
   email?: string;
   /** Data di compilazione del questionario iniziale */
   onboardedAt?: string;
+  /**
+   * Indiretto produttivo (caporeparto, capoturno): timbra solo al tornello,
+   * nessun 2° check al totem macchina.
+   */
+  indirect?: boolean;
 }
 
 export const LEAVE_TYPES = [

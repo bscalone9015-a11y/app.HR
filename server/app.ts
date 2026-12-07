@@ -30,6 +30,7 @@ import {
   toSessionUser,
   verifyPassword,
 } from './auth';
+import { linkAllLeads } from './leads';
 import { loadState, repo, seedDatabase, transaction, type Db } from './db';
 import {
   changePasswordSchema,
@@ -70,6 +71,8 @@ const PUBLIC_API = new Set(['/api/health', '/api/auth/config', '/api/auth/login'
 
 export function createApp({ db, clock = () => new Date(), demo = false, staticDir, limiter = new LoginLimiter(), reminderIntervalMs = 0 }: AppOptions) {
   const services = createServices(db, clock);
+  // capi creati con versioni precedenti: scheda lavoratore indiretta (codice dipendente, tornello)
+  transaction(db, () => linkAllLeads(db, clock().toISOString()));
   const app = express();
   let version = 1;
   const clients = new Set<Response>();

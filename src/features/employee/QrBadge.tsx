@@ -22,12 +22,18 @@ export function QrBadge({ employee, department, canSimulate = false }: { employe
   const record = useApp((s) => s.attendance[`${employee.id}|${todayISO()}`]);
   const scans = useApp((s) => s.scans);
   const [target, setTarget] = useState<ScanTarget>('TORNELLO');
+  // indiretti produttivi (caporeparto, capoturno): solo tornello, nessun check in macchina
+  const indirect = !!employee.indirect;
+  const targets = indirect ? TARGETS.filter((t) => t.id === 'TORNELLO') : TARGETS;
   const [station, setStation] = useState(employee.station || department.stations[0] || '');
   const [token, setToken] = useState(randomToken);
   const [issuedAt, setIssuedAt] = useState(() => Date.now());
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => setStation(employee.station || department.stations[0] || ''), [employee.id, employee.station, department.stations]);
+  useEffect(() => {
+    if (employee.indirect) setTarget('TORNELLO');
+  }, [employee.indirect]);
 
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 1000);
@@ -52,12 +58,12 @@ export function QrBadge({ employee, department, canSimulate = false }: { employe
 
   const steps = [
     { label: 'Ingresso tornello', value: record?.turnstileIn },
-    { label: `Totem ${record?.totemStation ?? (employee.station || 'macchina')}`, value: record?.totemIn },
+    ...(indirect ? [] : [{ label: `Totem ${record?.totemStation ?? (employee.station || 'macchina')}`, value: record?.totemIn }]),
     { label: 'Uscita tornello', value: record?.turnstileOut },
   ];
 
   return (
-    <Card title="Il tuo badge" subtitle={`QR dinamico: si rinnova ogni ${QR_REFRESH_SECONDS} secondi · tornello + totem macchina`}>
+    <Card title="Il tuo badge" subtitle={`QR dinamico: si rinnova ogni ${QR_REFRESH_SECONDS} secondi · ${indirect ? 'solo tornello (indiretto produttivo)' : 'tornello + totem macchina'}`}>
       <div className="mb-4 flex items-center justify-between gap-3 rounded-xl bg-brand-600 px-4 py-3 text-white" data-testid="employee-badge">
         <div className="min-w-0">
           <p className="text-[11px] uppercase tracking-wide text-white/80">Codice dipendente</p>
@@ -68,8 +74,13 @@ export function QrBadge({ employee, department, canSimulate = false }: { employe
           <p className="truncate text-xs text-white/80">{employee.department}</p>
         </div>
       </div>
+      {indirect ? (
+        <p className="mb-4 rounded-xl bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:bg-amber-950/40 dark:text-amber-200" data-testid="indirect-note">
+          {employee.role}: personale indiretto produttivo. Timbri ingresso e uscita al tornello, senza check al totem macchina.
+        </p>
+      ) : (
       <div className="mb-4 grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1 dark:bg-slate-800" role="tablist">
-        {TARGETS.map((t) => (
+        {targets.map((t) => (
           <button
             key={t.id}
             role="tab"
@@ -83,6 +94,7 @@ export function QrBadge({ employee, department, canSimulate = false }: { employe
           </button>
         ))}
       </div>
+      )}
 
       <div className="flex flex-col items-center gap-3 sm:flex-row sm:items-start">
         <div className="rounded-2xl bg-white p-3 ring-1 ring-slate-200" data-testid="qr-code" data-token={token}>
@@ -109,19 +121,23 @@ export function QrBadge({ employee, department, canSimulate = false }: { employe
             <Button data-testid="scan-turnstile" variant={target === 'TORNELLO' ? 'primary' : 'secondary'} onClick={() => registerScan(employee.id, 'TORNELLO', token)}>
               {record?.turnstileIn && !record.turnstileOut ? 'Simula uscita tornello' : 'Simula scansione tornello'}
             </Button>
-            <Button data-testid="scan-totem" variant={target === 'TOTEM' ? 'primary' : 'secondary'} onClick={() => registerScan(employee.id, 'TOTEM', token, station)}>
-              Simula scansione totem
-            </Button>
+            {!indirect && (
+              <Button data-testid="scan-totem" variant={target === 'TOTEM' ? 'primary' : 'secondary'} onClick={() => registerScan(employee.id, 'TOTEM', token, station)}>
+                Simula scansione totem
+              </Button>
+            )}
           </div>
           ) : (
             <p className="text-xs text-slate-500" data-testid="qr-hint">
-              Mostra il codice al lettore del tornello (1° check) e al totem della tua postazione (2° check): la timbratura compare qui sotto.
+              {indirect
+                ? 'Mostra il codice al lettore del tornello in ingresso e in uscita: la timbratura compare qui sotto.'
+                : 'Mostra il codice al lettore del tornello (1° check) e al totem della tua postazione (2° check): la timbratura compare qui sotto.'}
             </p>
           )}
         </div>
       </div>
 
-      <ol className="mt-5 grid grid-cols-3 gap-2" data-testid="today-log">
+      <ol className={cx('mt-5 grid gap-2', indirect ? 'grid-cols-2' : 'grid-cols-3')} data-testid="today-log">
         {steps.map((s) => (
           <li key={s.label} className={cx('rounded-xl p-2.5 text-center ring-1', s.value ? 'bg-emerald-50 ring-emerald-200 dark:bg-emerald-900/30 dark:ring-emerald-800' : 'bg-slate-50 ring-slate-200 dark:bg-slate-800/50 dark:ring-slate-700')}>
             <p className="truncate text-[11px] text-slate-500">{s.label}</p>

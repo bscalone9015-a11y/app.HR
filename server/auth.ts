@@ -12,6 +12,7 @@ import { departmentAbsenteeism, departmentCalendar } from '../src/domain/rules';
 import { addDays, addMonths } from '../src/lib/dates';
 import type { AppNotification, DepartmentId, Employee } from '../src/domain/types';
 import { repo, type AppData, type Db, type UserRecord } from './db';
+import { linkAllLeads } from './leads';
 
 export const SESSION_COOKIE = 'wsp_session';
 export const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
@@ -170,8 +171,10 @@ export function seedDemoUsers(db: Db, now: Date): DemoAccount[] {
     add({ id: `u-capo-${DEPT_SLUG[d.id]}`, username: `capo.${DEPT_SLUG[d.id]}`, displayName: d.lead, role: 'CAPOREPARTO', department: d.id }, d.id);
     add({ id: `u-capoturno-${DEPT_SLUG[d.id]}`, username: `capoturno.${DEPT_SLUG[d.id]}`, displayName: SHIFT_LEADS[d.id], role: 'CAPOTURNO', department: d.id }, d.id);
   }
-  for (const e of repo.employees(db))
+  for (const e of repo.employees(db).filter((x) => !x.indirect))
     add({ id: `u-${e.id}`, username: e.code.toLowerCase(), displayName: e.name, role: 'DIPENDENTE', employeeId: e.id }, `${e.name} · ${e.department}`);
+  // i capi sono anche lavoratori (indiretti): scheda nel listone e codice dipendente
+  linkAllLeads(db, createdAt);
   return accounts;
 }
 

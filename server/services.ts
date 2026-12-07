@@ -40,6 +40,7 @@ import type { AttendanceRecord, DepartmentId, Employee, Justification, LeaveRequ
 import { formatDate, nowHHMM, rangesOverlap, toISODate, uid, weekDayOf } from '../src/lib/dates';
 import { joinName } from '../src/domain/contacts';
 import { hashPassword, toSessionUser, verifyPassword } from './auth';
+import { linkLeadEmployee, nextEmployeeCodeIn, PAYROLL_DEFAULTS } from './leads';
 import { BiometricError, ChallengeStore, toB64url, verifyAssertion, verifyRegistration } from './biometric';
 import { repo, transaction, type Db, type UserRecord } from './db';
 
@@ -68,14 +69,6 @@ const reminderMessage = (station: string, r: ShiftReminder) =>
 const notFound = (what: string) => new AppError(404, `${what} non trovato`);
 const forbidden = (detail = 'Il tuo profilo non è abilitato a questa funzione.') => new AppError(403, 'Operazione non consentita', detail);
 
-/** Campi di busta paga: modificabili solo da HR */
-const PAYROLL_DEFAULTS = {
-  monthlyHours: 168,
-  sicknessHours: 0,
-  otherAbsenceHours: 0,
-  overtimeHours: 0,
-  balances: { vacationHours: 160, rolHours: 72, law104Hours: 0 },
-};
 
 export const toAccount = (u: UserRecord): UserAccount => ({
   id: u.id,
@@ -128,6 +121,12 @@ export function createServices(db: Db, clock: Clock) {
       justified: true,
     });
   };
+  /** Nessuno decide le proprie richieste: quelle del capo le decide chi sta sopra (caporeparto o HR) */
+  const requireNotSelf = (actor: SessionUser, employeeId: string) => {
+    if (actor.employeeId && actor.employeeId === employeeId)
+      throw forbidden(actor.role === 'CAPOTURNO' ? 'Le tue richieste le decide il caporeparto.' : "Le tue richieste le decide l'ufficio HR.");
+  };
+
   const notify = (employeeId: string, kind: NotificationKind, title: string, message: string, dedupeKey?: string) =>
     repo.insertNotification(db, { id: uid('ntf'), employeeId, kind, title, message, createdAt: nowIso() }, dedupeKey);
 
@@ -195,7 +194,7 @@ export function createServices(db: Db, clock: Clock) {
   };
 
   /** Prima matricola libera (EMP-numero successivo al più alto) */
-  const nextEmployeeCode = () => `EMP-${repo.employees(db).reduce((m, e) => Math.max(m, Number(e.code.replace(/\D/g, '')) || 0), 89000) + 1}`;
+  const nextEmployeeCode = () => nextEmployeeCodeIn(db);
 
   return {
     submitLeave(actor: SessionUser, input: LeaveInput): ServiceResult<LeaveRequest> {
@@ -256,6 +255,7 @@ export function createServices(db: Db, clock: Clock) {
         const req = repo.request(db, id);
         if (!req) throw notFound('Richiesta');
         requireDepartment(actor, req.department);
+        requireNotSelf(actor, req.employeeId);
         if (req.status !== 'In attesa') throw new AppError(409, 'Richiesta già decisa', `Stato attuale: ${req.status}.`);
         const now = nowIso();
         if (input.decision === 'Rifiutato') {
@@ -330,6 +330,7 @@ export function createServices(db: Db, clock: Clock) {
         const j = repo.justification(db, id);
         if (!j) throw notFound('Giustificativa');
         requireDepartment(actor, j.department);
+        requireNotSelf(actor, j.employeeId);
         if (j.status !== 'In attesa') throw new AppError(409, 'Giustificativa già decisa', `Stato attuale: ${j.status}.`);
         const now = nowIso();
         if (decision === 'Approvato') sanateAttendance(j);
@@ -362,9 +363,11 @@ export function createServices(db: Db, clock: Clock) {
           notice = {
             kind: 'success',
             title: 'Timbratura acquisita',
-            message: `${employee.name}: ${rec.turnstileIn ? `uscita tornello alle ${time}` : `1° Check — ingresso tornello alle ${time}`}`,
+            message: `${employee.name}: ${rec.turnstileIn ? `uscita tornello alle ${time}` : `${employee.indirect ? 'ingresso' : '1° Check — ingresso'} tornello alle ${time}`}`,
           };
         } else {
+          if (employee.indirect)
+            throw new AppError(400, 'Totem non previsto', `${employee.name} è personale indiretto (${employee.role}): timbra solo al tornello, senza check in macchina.`);
           const station = input.station || employee.station;
           next = { ...rec, totemIn: time, totemStation: station };
           notice = rec.turnstileIn
@@ -413,6 +416,7 @@ export function createServices(db: Db, clock: Clock) {
         const entry = detectOvertime(repo.employees(db), repo.attendance(db), repo.shifts(db), repo.overtimeDecisions(db)).find((o) => o.key === key);
         if (!entry) throw notFound('Straordinario');
         requireDepartment(actor, entry.department);
+        requireNotSelf(actor, entry.employeeId);
         if (prevStatus === decision) throw new AppError(409, `Straordinario già ${decision.toLowerCase()}`);
         const employee = getEmployee(entry.employeeId);
         // le ore entrano in busta paga solo con l'approvazione e si stornano (stesse ore) se la decisione viene ribaltata
@@ -524,6 +528,7 @@ export function createServices(db: Db, clock: Clock) {
 
         repo.setUserContacts(db, user.id, input.phone, input.email, now);
         if (displayName !== user.displayName || department !== user.department) repo.updateUserProfile(db, user.id, displayName, department);
+        linkLeadEmployee(db, repo.user(db, user.id) as UserRecord, now);
         repo.audit(db, 'onboarding.completed', { role: user.role, department }, now, actor.id);
         const updated = repo.user(db, user.id) as UserRecord;
         const parts = [
@@ -598,6 +603,9 @@ export function createServices(db: Db, clock: Clock) {
           onboardedAt: nowIso(),
         };
         repo.insertUser(db, user);
+        // caporeparto e capoturno timbrano anche loro: scheda lavoratore indiretta con codice dipendente
+        const lead = linkLeadEmployee(db, user, user.createdAt);
+        if (lead) roster = `Codice dipendente ${lead.code} (indiretto: solo tornello).`;
         repo.audit(db, 'user.created', { id: user.id, username: user.username, role: user.role }, user.createdAt, actor.id);
         return {
           result: toAccount(user),
@@ -658,6 +666,7 @@ export function createServices(db: Db, clock: Clock) {
           displayName !== user.displayName || role !== user.role || (department ?? null) !== (user.department ?? null) || phone !== user.phone || email !== user.email;
         if (changedProfile) {
           repo.updateUserAccount(db, { id, displayName, role, department, phone, email });
+          linkLeadEmployee(db, repo.user(db, id) as UserRecord, nowIso());
           if (role !== user.role) messages.push(`ruolo ${user.role} → ${role}`);
           if (isDeptLead(role) && department !== user.department) messages.push(`reparto ${department}`);
           if (displayName !== user.displayName || phone !== user.phone || email !== user.email) messages.push('dati personali aggiornati');

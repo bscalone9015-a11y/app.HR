@@ -38,7 +38,8 @@ export function DoubleCheckPanel({ deptId }: { deptId: DepartmentId }) {
               const rec = attendance[`${e.id}|${date}`];
               const code = shifts[e.id]?.[wd];
               const working = Boolean(code && SHIFTS[code].working) && e.status !== 'Malattia' && e.status !== 'Assente / Permesso';
-              const both = Boolean(rec?.turnstileIn && rec?.totemIn);
+              // indiretti produttivi: basta il tornello, nessun check in macchina
+              const both = e.indirect ? Boolean(rec?.turnstileIn) : Boolean(rec?.turnstileIn && rec?.totemIn);
               const one = Boolean(rec?.turnstileIn || rec?.totemIn);
               return (
                 <tr key={e.id}>
@@ -46,9 +47,9 @@ export function DoubleCheckPanel({ deptId }: { deptId: DepartmentId }) {
                   <td className={td}><p>{e.role}</p><p className="text-xs text-slate-500">{e.department}</p></td>
                   <td className={td}>{code ? `${code} · ${SHIFTS[code].label}` : '—'}</td>
                   <td className={td}><div className="flex items-center gap-2">{outcome(Boolean(rec?.turnstileIn), working)}<span className="font-mono text-xs">{rec?.turnstileIn ?? ''}{rec?.turnstileOut ? ` → ${rec.turnstileOut}` : ''}</span></div></td>
-                  <td className={td}><div className="flex items-center gap-2">{outcome(Boolean(rec?.totemIn), working)}<span className="font-mono text-xs">{rec?.totemIn ? `${rec.totemIn} · ${rec.totemStation ?? ''}` : ''}</span></div></td>
+                  <td className={td}>{e.indirect ? <Badge>Non richiesto · indiretto</Badge> : <div className="flex items-center gap-2">{outcome(Boolean(rec?.totemIn), working)}<span className="font-mono text-xs">{rec?.totemIn ? `${rec.totemIn} · ${rec.totemStation ?? ''}` : ''}</span></div>}</td>
                   <td className={td}>
-                    {both ? <Badge tone="green">Doppio check OK</Badge> : one ? <Badge tone="amber">⚠ Incompleto</Badge> : working ? <Badge tone="red">Assente non giustif.</Badge> : <Badge>{e.status === 'In Servizio' || e.status === 'In Turno' ? 'Non in turno' : e.status}</Badge>}
+                    {both ? <Badge tone="green">{e.indirect ? 'Tornello OK' : 'Doppio check OK'}</Badge> : one ? <Badge tone="amber">⚠ Incompleto</Badge> : working ? <Badge tone="red">Assente non giustif.</Badge> : <Badge>{e.status === 'In Servizio' || e.status === 'In Turno' ? 'Non in turno' : e.status}</Badge>}
                     {rec?.justified && <Badge tone="violet" className="ml-1">Sanata</Badge>}
                   </td>
                   <td className={td}><div className="flex max-w-[240px] flex-wrap gap-1">{e.certs.length ? e.certs.map((c) => <Badge key={c} tone="blue">{c}</Badge>) : <span className="text-xs text-slate-400">—</span>}</div></td>

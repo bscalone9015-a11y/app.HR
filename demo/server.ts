@@ -44,6 +44,7 @@ import {
   shiftSchema,
   updateUserSchema,
 } from '../server/schemas';
+import { linkAllLeads } from '../server/leads';
 import { AppError, createServices, type ServiceResult } from '../server/services';
 import { DatabaseSync, loadSqlite } from './sqlite';
 
@@ -114,7 +115,10 @@ export async function startDemoServer() {
   if (repo.isEmpty(db)) seedDatabase(db, buildSeed(toISODate(now)));
   if (repo.userCount(db) === 0) seedDemoUsers(db, now);
   // account demo salvati: il questionario non si ripropone (anche per i dati delle versioni precedenti)
-  transaction(db, () => completeDemoAccounts(db, now));
+  transaction(db, () => {
+    completeDemoAccounts(db, now);
+    linkAllLeads(db, now.toISOString());
+  });
 
   const services = createServices(db, clock);
   const limiter = new LoginLimiter();

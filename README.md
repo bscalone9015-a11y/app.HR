@@ -56,6 +56,17 @@ le richieste le vede in sola lettura e restano al caporeparto.
 Il dipendente vede il proprio badge QR ma non può simulare timbrature: le scansioni le registra la postazione HR.
 Ognuno può cambiare la propria password dal menu utente.
 
+**Caporeparto e capoturno sono indiretti produttivi**: anche loro timbrano ingresso e uscita, quindi hanno un
+codice dipendente e il badge QR, ma **solo al tornello** (nessun check al totem macchina). Il collegamento è
+automatico (avvio, creazione o modifica dell'account). Non contano nella soglia del 10% e non compaiono in
+"Macchine live"; nel Doppio Check il totem risulta "Non richiesto". Nessuno decide le proprie richieste: quelle
+del capoturno le decide il caporeparto, quelle del caporeparto l'ufficio HR.
+
+**Home a pulsanti**: dopo il login compare subito il badge QR, poi un pulsante per ogni funzione che apre la
+sua pagina (indirizzo `#/p/<pagina>`, con "‹ Home" e il tasto Indietro del telefono). Area personale:
+Richiesta ferie/permessi (calendario e modalità di richiesta), Turni e storico, Timbrature e giustificative,
+Profilo, Assenteismo reparto. I capi vedono anche "Gestione reparto" con i pulsanti delle sezioni del loro ruolo.
+
 ### Account demo (password `demo1234`)
 
 | Ruolo | Nome utente |
@@ -159,7 +170,8 @@ richiedono la sessione.
 
 ## Regole principali
 
-- **Soglia del 10% sugli operatori**: gli operatori sono i lavoratori censiti nel listone del reparto.
+- **Soglia del 10% sugli operatori**: gli operatori sono i lavoratori produttivi censiti nel listone del reparto
+  (esclusi caporeparto e capoturno).
   Ogni giorno possono essere assenti al massimo il 10% degli operatori, **arrotondato per difetto**
   (20 operatori → 2, 15 → 1, 10 → 1). Nei **reparti con meno di 10 operatori è sempre ammesso 1 assente**. In un giorno sono assenti i lavoratori con una
   richiesta `Approvato` o `In attesa` che copre quel giorno; per la sola giornata di oggi contano anche gli stati

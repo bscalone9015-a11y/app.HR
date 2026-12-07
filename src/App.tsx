@@ -6,8 +6,9 @@ import { BiometricOffer, BiometricSettings } from './features/auth/BiometricSett
 import { ChangePasswordModal } from './features/auth/ChangePasswordModal';
 import { LoginPage } from './features/auth/LoginPage';
 import { NotificationBell } from './features/notifications/NotificationBell';
-import { EmployeeView } from './features/employee/EmployeeView';
+import { EmployeeView, isPersonalPage } from './features/employee/EmployeeView';
 import { ManagerView } from './features/manager/ManagerView';
+import { usePage } from './lib/usePage';
 import { OnboardingWizard } from './features/onboarding/OnboardingWizard';
 import { useApp } from './store/appStore';
 
@@ -62,6 +63,7 @@ function Workspace() {
   const [viewAs, setViewAs] = useState('');
   const [pwdOpen, setPwdOpen] = useState(false);
   const [bioOpen, setBioOpen] = useState(false);
+  const [page, go] = usePage();
 
   useEffect(() => connect(), [connect, user?.id]);
 
@@ -105,7 +107,7 @@ function Workspace() {
             {isHr && (
               <div className="inline-flex rounded-lg bg-slate-100 p-0.5 dark:bg-slate-800" role="tablist" aria-label="Vista">
                 {(['manage', 'employee'] as const).map((v) => (
-                  <button key={v} role="tab" type="button" aria-selected={view === v} data-testid={`view-${v}`} onClick={() => setView(v)} className={cx('rounded-md px-3 py-1.5 text-sm', view === v ? 'bg-white font-semibold shadow dark:bg-slate-900' : 'text-slate-600 dark:text-slate-400')}>
+                  <button key={v} role="tab" type="button" aria-selected={view === v} data-testid={`view-${v}`} onClick={() => { setView(v); go(null); }} className={cx('rounded-md px-3 py-1.5 text-sm', view === v ? 'bg-white font-semibold shadow dark:bg-slate-900' : 'text-slate-600 dark:text-slate-400')}>
                     {v === 'manage' ? 'Gestione' : 'Vista dipendente'}
                   </button>
                 ))}
@@ -134,7 +136,17 @@ function Workspace() {
       </header>
       <main className="mx-auto max-w-7xl px-4 py-5">
         <BiometricOffer />
-        {showEmployee ? <EmployeeView employeeId={employeeId} canSimulateScans={can(user, 'scans.manage')} /> : <ManagerView user={user} />}
+        {showEmployee ? (
+          <EmployeeView employeeId={employeeId} canSimulateScans={can(user, 'scans.manage')} page={page} onOpen={go} />
+        ) : user.employeeId && isPersonalPage(page) ? (
+          // caporeparto e capoturno: anche loro timbrano al tornello e chiedono ferie/permessi
+          <EmployeeView employeeId={user.employeeId} page={page} onOpen={go} />
+        ) : (
+          <div className="space-y-6">
+            {!page && user.employeeId && <EmployeeView employeeId={user.employeeId} onOpen={go} title="La mia area" />}
+            <ManagerView user={user} page={page} onOpen={go} />
+          </div>
+        )}
       </main>
       <ChangePasswordModal open={pwdOpen} onClose={() => setPwdOpen(false)} />
       <BiometricSettings open={bioOpen} onClose={() => setBioOpen(false)} />

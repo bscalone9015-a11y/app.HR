@@ -41,9 +41,12 @@ export const weekdaysBetween = (startISO: string, endISO: string): string[] => {
   return out;
 };
 
-/** Operatori del reparto: i lavoratori censiti nel listone */
+/**
+ * Operatori del reparto: i lavoratori produttivi censiti nel listone.
+ * Il personale indiretto (caporeparto, capoturno) non entra nella soglia del 10%.
+ */
 export const departmentHeadcount = (deptId: DepartmentId, employees: Employee[]): number =>
-  employees.filter((e) => e.department === deptId).length;
+  employees.filter((e) => e.department === deptId && !e.indirect).length;
 
 /**
  * Assenti massimi consentiti in un giorno: 10% degli operatori, arrotondato per difetto.
@@ -62,12 +65,15 @@ export const absentOnDay = (
   requests: LeaveRequest[],
   day: string,
   today: string,
+  /** Includere anche il personale indiretto (elenco nominativo); per i conteggi sulla soglia no */
+  includeIndirect = false,
 ): Set<string> => {
-  const inDept = new Set(employees.filter((e) => e.department === deptId).map((e) => e.id));
+  const counted = (e: Employee) => e.department === deptId && (includeIndirect || !e.indirect);
+  const inDept = new Set(employees.filter(counted).map((e) => e.id));
   const ids = new Set<string>();
   for (const r of requests)
     if (inDept.has(r.employeeId) && ACTIVE_STATUSES.includes(r.status) && r.startDate <= day && r.endDate >= day) ids.add(r.employeeId);
-  if (day === today) for (const e of employees) if (e.department === deptId && isAbsentStatus(e)) ids.add(e.id);
+  if (day === today) for (const e of employees) if (counted(e) && isAbsentStatus(e)) ids.add(e.id);
   return ids;
 };
 
@@ -139,6 +145,11 @@ export const checkAbsenceThreshold = (
 ): ThresholdCheck => {
   const total = departmentHeadcount(dept.id, employees);
   const max = maxAbsentFor(total);
+  // personale indiretto: non pesa sulla soglia degli operatori
+  if (employee.indirect) {
+    const absent = Math.max(0, ...weekdaysBetween(startDate, endDate).map((d) => absentOnDay(dept.id, employees, requests, d, today).size));
+    return { allowed: true, projectedPercent: total > 0 ? (absent / total) * 100 : 0, projectedAbsent: absent, total, max };
+  }
   let worst = { day: startDate, absent: 0 };
   for (const day of weekdaysBetween(startDate, endDate)) {
     const ids = absentOnDay(dept.id, employees, requests, day, today);
@@ -433,6 +444,7 @@ export const machineBoard = (
   const slots = new Map<string, MachineSlot>(stations.map((s) => [s, { station: s, operators: [] }]));
   const noTotem: Employee[] = [];
   for (const e of employees) {
+    if (e.indirect) continue; // indiretti: niente macchina
     const live = liveStationOf(e.id, attendance, today);
     if (live) {
       if (!slots.has(live.station)) slots.set(live.station, { station: live.station, operators: [] });

@@ -1,22 +1,42 @@
 import { AbsenteeismMeter } from '../../components/AbsenteeismMeter';
+import { PageHeader, PageTiles, type Tile } from '../../components/PageTiles';
 import { Card, EmptyState } from '../../components/ui/primitives';
 import { useApp } from '../../store/appStore';
-import { useMediaQuery } from '../../lib/useMediaQuery';
 import { LeaveCalendar } from './LeaveCalendar';
 import { MissedPunchCard } from './MissedPunchCard';
 import { ProfileCard } from './ProfileCard';
 import { QrBadge } from './QrBadge';
 import { ShiftsAndHistory } from './ShiftsAndHistory';
 
+/** Pagine dell'area personale, aperte dai pulsanti della home */
+export const PERSONAL_PAGES = [
+  { id: 'me-badge', label: 'Il mio badge QR', icon: '▣', desc: 'Codice per il tornello e timbrature di oggi' },
+  { id: 'me-ferie', label: 'Richiesta ferie/permessi', icon: '📅', desc: 'Calendario, modalità di richiesta e stato' },
+  { id: 'me-turni', label: 'Turni e storico', icon: '🕒', desc: 'I tuoi turni e lo storico presenze' },
+  { id: 'me-timbrature', label: 'Timbrature e giustificative', icon: '✎', desc: 'Mancate timbrature e ritardi da giustificare' },
+  { id: 'me-profilo', label: 'Profilo', icon: '👤', desc: 'Dati personali, contatti e abilitazioni' },
+  { id: 'me-assenteismo', label: 'Assenteismo reparto', icon: '📊', desc: 'Livello live delle assenze del reparto' },
+] as const;
+export type PersonalPage = (typeof PERSONAL_PAGES)[number]['id'];
+export const isPersonalPage = (id: string | null): id is PersonalPage => PERSONAL_PAGES.some((p) => p.id === id);
+
 /**
- * Area personale del lavoratore. canSimulateScans abilita la registrazione delle
- * timbrature QR (riservata a HR); il dipendente vede il proprio badge e il log.
+ * Area personale del lavoratore (dipendenti e anche capi, che timbrano al tornello).
+ * Home: subito il badge QR (si rinnova ogni 30 s) e il codice dipendente, poi i pulsanti
+ * che aprono una pagina per ogni funzione. canSimulateScans abilita la simulazione (HR).
  */
-export function EmployeeView({ employeeId, canSimulateScans = false }: { employeeId: string; canSimulateScans?: boolean }) {
+export function EmployeeView({ employeeId, canSimulateScans = false, page = null, onOpen, title }: {
+  employeeId: string;
+  canSimulateScans?: boolean;
+  page?: string | null;
+  onOpen: (id: string | null) => void;
+  /** Titolo della sezione pulsanti (es. "La mia area" per i capi) */
+  title?: string;
+}) {
   const employees = useApp((s) => s.employees);
   const departments = useApp((s) => s.departments);
   const absenteeism = useApp((s) => s.stats.absenteeism);
-  const isDesktop = useMediaQuery('(min-width: 1024px)');
+  const justifications = useApp((s) => s.justifications);
   const employee = employees.find((e) => e.id === employeeId);
   const department = employee && departments.find((d) => d.id === employee.department);
   // statistica calcolata dal server sull'intero reparto (il dipendente non vede i colleghi)
@@ -24,29 +44,36 @@ export function EmployeeView({ employeeId, canSimulateScans = false }: { employe
 
   if (!employee || !department || !snap) return <EmptyState>Seleziona un lavoratore per accedere alla vista dipendente.</EmptyState>;
 
-  const profile = <ProfileCard employee={employee} department={department} />;
   const qr = <QrBadge employee={employee} department={department} canSimulate={canSimulateScans} />;
-  const meter = (
-    <Card title="Assenteismo live reparto" subtitle={department.id}>
-      <AbsenteeismMeter snap={snap} />
-    </Card>
-  );
-  const punches = <MissedPunchCard employee={employee} />;
-  const calendar = <LeaveCalendar employee={employee} />;
-  const shifts = <ShiftsAndHistory employee={employee} />;
+  const current = isPersonalPage(page) ? PERSONAL_PAGES.find((p) => p.id === page) : undefined;
 
-  // Appena entrato il lavoratore vede subito il badge QR (si rinnova ogni 30 s) e il suo codice dipendente
-  if (!isDesktop)
+  if (current)
     return (
-      <div className="space-y-4">
-        {qr}{profile}{calendar}{punches}{meter}{shifts}
+      <div data-testid={`page-${current.id}`}>
+        <PageHeader title={current.label} onBack={() => onOpen(null)} />
+        <div className="mx-auto max-w-3xl space-y-4">
+          {current.id === 'me-badge' && qr}
+          {current.id === 'me-ferie' && <LeaveCalendar employee={employee} />}
+          {current.id === 'me-turni' && <ShiftsAndHistory employee={employee} />}
+          {current.id === 'me-timbrature' && <MissedPunchCard employee={employee} />}
+          {current.id === 'me-profilo' && <ProfileCard employee={employee} department={department} />}
+          {current.id === 'me-assenteismo' && (
+            <Card title="Assenteismo live reparto" subtitle={department.id}>
+              <AbsenteeismMeter snap={snap} />
+            </Card>
+          )}
+        </div>
       </div>
     );
 
+  const pending = justifications.filter((j) => j.employeeId === employee.id && j.status === 'In attesa').length;
+  const tiles: Tile[] = PERSONAL_PAGES.filter((p) => p.id !== 'me-badge').map((p) => ({ ...p, badge: p.id === 'me-timbrature' ? pending : 0 }));
+
+  // Appena entrato il lavoratore vede subito il badge QR e il suo codice dipendente
   return (
-    <div className="grid grid-cols-2 gap-4">
-      <div className="space-y-4">{qr}{profile}</div>
-      <div className="space-y-4">{calendar}{meter}{punches}{shifts}</div>
+    <div className="grid gap-4 lg:grid-cols-[minmax(0,26rem)_1fr] lg:items-start" data-testid="personal-home">
+      <div>{qr}</div>
+      <PageTiles title={title ?? 'La mia area'} tiles={tiles} onOpen={onOpen} />
     </div>
   );
 }

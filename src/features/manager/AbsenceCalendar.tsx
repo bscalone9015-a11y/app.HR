@@ -77,7 +77,9 @@ export function AbsenceCalendar({ deptId }: { deptId: DepartmentId }) {
   const [selected, setSelected] = useState(() => firstWeekdayFrom(today));
   const [month, setMonth] = useState(`${firstWeekdayFrom(today).slice(0, 8)}01`);
 
-  const roster = useMemo(() => employees.filter((e) => e.department === deptId), [employees, deptId]);
+  // soglia e turni sugli operatori; capireparto e capiturno (indiretti) sono elencati a parte
+  const roster = useMemo(() => employees.filter((e) => e.department === deptId && !e.indirect), [employees, deptId]);
+  const leads = useMemo(() => employees.filter((e) => e.department === deptId && e.indirect), [employees, deptId]);
   const max = maxAbsentFor(roster.length);
   const firstMonth = addMonths(currentMonth, -MONTHS_RANGE);
   const lastMonth = addMonths(currentMonth, MONTHS_RANGE);
@@ -102,6 +104,11 @@ export function AbsenceCalendar({ deptId }: { deptId: DepartmentId }) {
       }))
       .sort((a, b) => a.employee.name.localeCompare(b.employee.name));
   }, [absentIds, requests, roster, selected]);
+
+  const leadsAway = useMemo(() => {
+    const ids = absentOnDay(deptId, employees, requests, selected, today, true);
+    return leads.filter((e) => ids.has(e.id));
+  }, [deptId, employees, requests, selected, today, leads]);
 
   const go = (day: string) => {
     const d = day < minDay ? minDay : day > maxDay ? maxDay : day;
@@ -182,6 +189,11 @@ export function AbsenceCalendar({ deptId }: { deptId: DepartmentId }) {
         {...daySwipe}
       >
         <DayDetail day={selected} today={today} roster={roster} groups={groups} absentees={absentees} max={max} canPrev={selected > minDay} canNext={selected < maxDay} onStep={stepDay} />
+        {leadsAway.length > 0 && (
+          <p className="mt-3 rounded-xl bg-slate-50 px-3 py-2 text-sm text-slate-600 dark:bg-slate-800/60 dark:text-slate-300" data-testid="leads-away">
+            Responsabili assenti (fuori soglia): {leadsAway.map((e) => `${e.name} · ${e.role}`).join(', ')}
+          </p>
+        )}
       </section>
 
       <Modal open={sheet} title="Assenti per turno" onClose={() => setSheet(false)}>
