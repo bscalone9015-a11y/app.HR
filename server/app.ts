@@ -53,9 +53,12 @@ import {
   updateUserSchema,
 } from './schemas';
 import { AppError, createServices, type Clock, type ServiceResult } from './services';
+import { simulateShifts } from './simulator';
 
 export interface AppOptions {
   db: Db;
+  /** Simulatore turni (demo): genera le timbrature del reparto turno per turno */
+  simulate?: boolean;
   clock?: Clock;
   /** Ambiente demo: account di prova visibili al login e reset dei dati abilitato */
   demo?: boolean;
@@ -69,7 +72,7 @@ export interface AppOptions {
 
 const PUBLIC_API = new Set(['/api/health', '/api/auth/config', '/api/auth/login', '/api/auth/biometric/login-options', '/api/auth/biometric/login']);
 
-export function createApp({ db, clock = () => new Date(), demo = false, staticDir, limiter = new LoginLimiter(), reminderIntervalMs = 0 }: AppOptions) {
+export function createApp({ db, clock = () => new Date(), demo = false, staticDir, limiter = new LoginLimiter(), reminderIntervalMs = 0, simulate = false }: AppOptions) {
   const services = createServices(db, clock);
   // capi creati con versioni precedenti: scheda lavoratore indiretta (codice dipendente, tornello)
   transaction(db, () => linkAllLeads(db, clock().toISOString()));
@@ -93,7 +96,8 @@ export function createApp({ db, clock = () => new Date(), demo = false, staticDi
   /** Promemoria turno: se ne crea qualcuno, i client si aggiornano e lo mostrano */
   const runReminders = () => {
     try {
-      if (services.runShiftReminders() > 0) {
+      const sims = simulate ? simulateShifts(db, clock()) : 0;
+      if (services.runShiftReminders() + sims > 0) {
         version++;
         broadcast();
       }

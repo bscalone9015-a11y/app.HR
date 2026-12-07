@@ -259,6 +259,10 @@ export const MIGRATIONS: string[] = [
   UPDATE shifts SET code = 'M'
    WHERE code = 'G' AND employee_id IN (SELECT employee_id FROM users WHERE role = 'CAPOTURNO' AND employee_id IS NOT NULL);
   `,
+  // v11 — simulatore turni della demo: timbrature generate (le altre non vengono mai toccate)
+  `
+  CREATE TABLE simulated_attendance (key TEXT PRIMARY KEY);
+  `,
 ];
 
 export interface BiometricCredential {
@@ -568,7 +572,10 @@ export const repo = {
   wipe: (db: Db) =>
     db.exec(`DELETE FROM notifications; DELETE FROM biometric_credentials; DELETE FROM sessions; DELETE FROM users; DELETE FROM scans; DELETE FROM overtime_decisions; DELETE FROM shifts;
              DELETE FROM attendance; DELETE FROM justifications; DELETE FROM leave_requests; DELETE FROM employees;
-             DELETE FROM departments;`),
+             DELETE FROM departments; DELETE FROM simulated_attendance;`),
+
+  simulatedKeys: (db: Db) => new Set((db.prepare('SELECT key FROM simulated_attendance').all() as { key: string }[]).map((r) => r.key)),
+  addSimulatedKey: (db: Db, key: string) => db.prepare('INSERT OR IGNORE INTO simulated_attendance (key) VALUES (?)').run(key),
 
   // -------------------------------------------------------------------------
   // Utenti e sessioni

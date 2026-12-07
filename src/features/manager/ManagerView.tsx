@@ -7,8 +7,11 @@ import { ABSENCE_THRESHOLD } from '../../domain/constants';
 import { detectOvertime, isAutoRejected } from '../../domain/rules';
 import type { DepartmentId } from '../../domain/types';
 import { useApp } from '../../store/appStore';
+import { toISODate } from '../../lib/dates';
+import { useNow } from '../../lib/useNow';
 import { AbsenceCalendar } from './AbsenceCalendar';
 import { AnalyticsPanel } from './AnalyticsPanel';
+import { JustificationQueue, useDayIssues } from './JustificationQueue';
 import { MachinesLive } from './MachinesLive';
 import { ApprovalsPanel } from './ApprovalsPanel';
 import { DoubleCheckPanel } from './DoubleCheckPanel';
@@ -23,6 +26,7 @@ import { UsersPanel } from './UsersPanel';
 /** Sezioni della vista di gestione, ciascuna legata a un permesso */
 export const TABS = [
   { id: 'approvals', label: 'Permessi & Giustificative', cap: 'justification.decide', icon: '✓', desc: 'Richieste di ferie, permessi e giustificative da decidere' },
+  { id: 'waiting', label: 'Attesa giustificativa', cap: 'justification.decide', icon: '⏳', desc: 'Non timbrato, ritardi e timbrature mancanti, turno per turno' },
   { id: 'calendar', label: 'Calendario assenze', cap: 'absences.view', icon: '📅', desc: 'Chi è assente giorno per giorno, divisi per turno' },
   { id: 'machines', label: 'Macchine', cap: 'attendance.view', icon: '⚙', desc: 'Postazioni del reparto e verifiche live dei lavoratori' },
   { id: 'team', label: 'La mia squadra', cap: 'attendance.view', only: ['CAPOTURNO'], icon: '👥', desc: 'Lavoratori del reparto nel tuo turno' },
@@ -66,6 +70,10 @@ export function ManagerView({ user, page = null, onOpen, title }: { user: Sessio
     const autoRejected = requests.filter((r) => r.department === deptId && isAutoRejected(r.status)).length;
     return { approvals: (can(user, 'leave.decide') ? pendingReq : 0) + pendingJust, overtime: pendingOt, pendingReq, pendingJust, autoRejected };
   }, [requests, justifications, employees, attendance, shifts, decisions, deptId, user]);
+
+  // pulsante Attesa giustificativa: anomalie di oggi ancora da giustificare (si aggiorna da solo)
+  const now = useNow();
+  const waiting = useDayIssues(deptId, toISODate(now), now).filter((i) => i.status === 'Da giustificare').length;
 
   if (!department || !deptId || !snap) return null;
   // operatori produttivi: capireparto e capiturno (indiretti) non contano sulla soglia
@@ -111,7 +119,7 @@ export function ManagerView({ user, page = null, onOpen, title }: { user: Sessio
       <PageTiles
         title={title ?? 'Gestione reparto'}
         onOpen={onOpen}
-        tiles={tabs.map((t) => ({ id: t.id, label: t.label, icon: t.icon, desc: t.desc, testId: `tab-${t.id}`, badge: t.id === 'approvals' ? counters.approvals : t.id === 'overtime' ? counters.overtime : 0 }))}
+        tiles={tabs.map((t) => ({ id: t.id, label: t.label, icon: t.icon, desc: t.desc, testId: `tab-${t.id}`, badge: t.id === 'approvals' ? counters.approvals : t.id === 'overtime' ? counters.overtime : t.id === 'waiting' ? waiting : 0 }))}
       />
     </div>
   );
@@ -125,7 +133,8 @@ export function ManagerView({ user, page = null, onOpen, title }: { user: Sessio
       <div className="space-y-4">
       {active === 'approvals' && <ApprovalsPanel deptId={deptId} canDecideLeave={can(user, 'leave.decide')} />}
       {active === 'calendar' && <AbsenceCalendar deptId={deptId} />}
-      {active === 'machines' && <MachinesLive department={department} />}
+      {active === 'machines' && <MachinesLive department={department} onOpenQueue={() => onOpen('waiting')} />}
+      {active === 'waiting' && <JustificationQueue deptId={deptId} />}
       {active === 'roster' && <RosterPanel department={department} user={user} />}
       {active === 'overtime' && <OvertimePanel deptId={deptId} />}
       {active === 'checks' && <DoubleCheckPanel deptId={deptId} />}

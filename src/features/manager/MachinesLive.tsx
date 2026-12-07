@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Badge, Card, cx, EmptyState } from '../../components/ui/primitives';
+import { useMemo } from 'react';
+import { Badge, Button, Card, cx, EmptyState } from '../../components/ui/primitives';
 import { SHIFTS } from '../../domain/constants';
-import { machineBoard } from '../../domain/rules';
-import { weekDayOf } from '../../lib/dates';
+import { activeShifts, machineBoard, shiftIssues } from '../../domain/rules';
+import { useNow } from '../../lib/useNow';
 import type { Department } from '../../domain/types';
-import { formatDateTime, todayISO } from '../../lib/dates';
+import { formatDateTime, toISODate } from '../../lib/dates';
 import { useApp } from '../../store/appStore';
 
 /** Minuti trascorsi da HH:mm di oggi */
@@ -18,19 +18,15 @@ const duration = (min: number) => (min < 60 ? `${min} min` : `${Math.floor(min /
  * Macchine del reparto in tempo reale: sotto ogni macchina gli operatori che ci stanno
  * lavorando, come registrato dal QR al totem. Cambia da solo a ogni nuova scansione.
  */
-export function MachinesLive({ department }: { department: Department }) {
+export function MachinesLive({ department, onOpenQueue }: { department: Department; onOpenQueue?: () => void }) {
   const employees = useApp((s) => s.employees);
   const attendance = useApp((s) => s.attendance);
   const scans = useApp((s) => s.scans);
   const shifts = useApp((s) => s.shifts);
   const live = useApp((s) => s.live);
-  const [now, setNow] = useState(() => new Date());
-  useEffect(() => {
-    const t = setInterval(() => setNow(new Date()), 30_000);
-    return () => clearInterval(t);
-  }, []);
+  const now = useNow();
 
-  const today = todayISO();
+  const today = toISODate(now);
   const roster = useMemo(() => employees.filter((e) => e.department === department.id), [employees, department.id]);
   const { machines, noTotem } = useMemo(() => machineBoard(department.stations, roster, attendance, today), [department.stations, roster, attendance, today]);
   const working = machines.reduce((n, m) => n + m.operators.length, 0);
@@ -39,28 +35,14 @@ export function MachinesLive({ department }: { department: Department }) {
   const moves = scans.filter((s) => s.target === 'TOTEM' && ids.has(s.employeeId) && s.at.slice(0, 10) === today).slice(0, 8);
   const nameOf = (id: string) => employees.find((e) => e.id === id)?.name ?? id;
 
-  // verifiche live: chi oggi è in turno (o ha già timbrato) e a che punto è con tornello e totem
-  const wd = weekDayOf(today);
-  const checks = roster
-    .map((e) => {
-      const code = shifts[e.id]?.[wd];
-      const rec = attendance[`${e.id}|${today}`];
-      const inShift = Boolean(code && SHIFTS[code].working) && e.status !== 'Malattia' && e.status !== 'Assente / Permesso';
-      return { e, code, rec, inShift };
-    })
-    .filter((x) => x.inShift || x.rec?.turnstileIn)
-    .sort((a, b) => a.e.name.localeCompare(b.e.name));
-  const verdict = (c: (typeof checks)[number]) => {
-    const { e, rec } = c;
-    if (rec?.turnstileOut) return <Badge>Uscito {rec.turnstileOut}</Badge>;
-    if (!rec?.turnstileIn) {
-      const start = c.code ? SHIFTS[c.code].start : undefined;
-      const nowHm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-      return start && nowHm < start ? <Badge>Turno dalle {start}</Badge> : <Badge tone="red">Non timbrato</Badge>;
-    }
-    if (e.indirect) return <Badge tone="green">Tornello OK · indiretto</Badge>;
-    return rec.totemIn ? <Badge tone="green">Doppio check OK</Badge> : <Badge tone="amber">⚠ Manca totem</Badge>;
-  };
+  // verifiche live del turno in corso: solo ritardi e timbrature non giustificate; si azzerano al cambio turno
+  const slots = activeShifts(now, today);
+  const requests = useApp((s) => s.requests);
+  const justifications = useApp((s) => s.justifications);
+  const issues = slots
+    .flatMap((slot) => shiftIssues(slot, roster, attendance, shifts, justifications, requests, now, today))
+    .filter((i) => i.status === 'Da giustificare');
+  const slotLabel = slots.map((x) => `${SHIFTS[x.code].label} ${SHIFTS[x.code].start}–${SHIFTS[x.code].end}`).join(' + ') || 'nessun turno in corso';
 
   return (
     <div className="space-y-4" data-testid="machines-live">
@@ -109,25 +91,27 @@ export function MachinesLive({ department }: { department: Department }) {
         )}
       </Card>
 
-      <Card title="Verifiche live dei lavoratori" subtitle={`${checks.filter((c) => c.rec?.turnstileIn).length}/${checks.length} hanno timbrato al tornello · operatori: tornello + totem, capi: solo tornello`}>
-        {checks.length === 0 ? (
-          <EmptyState>Nessun lavoratore in turno oggi.</EmptyState>
+      <Card
+        title={`Verifiche live · turno in corso (${issues.length})`}
+        subtitle={`${slotLabel} · solo ritardi e timbrature non giustificate · si azzera a ogni cambio turno`}
+        actions={onOpenQueue && <Button size="sm" variant="secondary" onClick={onOpenQueue} data-testid="open-queue">Attesa giustificativa</Button>}
+      >
+        {issues.length === 0 ? (
+          <EmptyState>Nessun ritardo o timbratura da giustificare nel turno in corso.</EmptyState>
         ) : (
           <ul className="divide-y divide-slate-100 text-sm dark:divide-slate-800" data-testid="live-checks">
-            {checks.map((c) => (
-              <li key={c.e.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2">
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate font-medium">{c.e.name}</span>
-                  <span className="block truncate text-xs text-slate-500">
-                    {c.code ? `Turno ${c.code}` : 'Fuori turno'} · tornello {c.rec?.turnstileIn ?? '—'}
-                    {c.e.indirect ? '' : ` · totem ${c.rec?.totemIn ? `${c.rec.totemIn} ${c.rec.totemStation ?? ''}` : '—'}`}
-                  </span>
+            {issues.map((i) => (
+              <li key={i.key} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2">
+                <span className="min-w-0 flex-1 basis-0">
+                  <span className="block truncate font-medium">{i.employee.name}</span>
+                  <span className="block text-xs text-slate-500">{i.detail}</span>
                 </span>
-                {verdict(c)}
+                <Badge tone={i.kind === 'Ritardo' || i.kind === 'Manca totem' ? 'amber' : 'red'}>{i.kind}</Badge>
               </li>
             ))}
           </ul>
         )}
+        <p className="mt-2 text-xs text-slate-500" data-testid="live-updated">Aggiornato alle {now.toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' })}</p>
       </Card>
 
       <Card title="Cambi macchina di oggi" subtitle="Ultime scansioni QR ai totem del reparto">

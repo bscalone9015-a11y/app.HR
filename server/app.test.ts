@@ -19,6 +19,7 @@ import { createApp } from './app';
 import { DEMO_PASSWORD, LoginLimiter, seedDemoUsers } from './auth';
 import { MIGRATIONS, openDatabase, repo, seedDatabase, type Db } from './db';
 import { createServices } from './services';
+import { simulateShifts } from './simulator';
 
 // martedì 1 dicembre 2026, 10:00 ora locale
 const NOW = new Date(2026, 11, 1, 10, 0, 0);
@@ -866,6 +867,24 @@ describe('questionario iniziale', () => {
   });
 });
 
+describe('simulatore turni della demo', () => {
+  it('genera le timbrature turno per turno senza toccare quelle reali', () => {
+    const demoMissedExit = Object.values(repo.attendance(db)).find((r) => r.employeeId === 'emp-89421' && r.turnstileIn && !r.turnstileOut)!;
+    expect(demoMissedExit).toBeDefined();
+    expect(simulateShifts(db, NOW)).toBeGreaterThan(0);
+    expect(simulateShifts(db, NOW)).toBe(0); // idempotente nello stesso minuto
+    const later = new Date(2026, 11, 1, 15, 30);
+    expect(simulateShifts(db, later)).toBeGreaterThan(0); // fine turno M: uscite, inizio turno P: ingressi
+    const att = repo.attendance(db);
+    expect(att[`emp-89421|${TODAY}`]).toBeUndefined(); // il lavoratore demo timbra dall'app
+    expect(att[`${demoMissedExit.employeeId}|${demoMissedExit.date}`]?.turnstileOut).toBeUndefined(); // anomalia di prova intatta
+    // i capi (indiretti) non passano mai dal totem
+    const leads = repo.employees(db).filter((e) => e.indirect).map((e) => att[`${e.id}|${TODAY}`]).filter(Boolean);
+    expect(leads.length).toBeGreaterThan(0);
+    expect(leads.every((r) => !r!.totemIn)).toBe(true);
+  });
+});
+
 describe('infrastruttura', () => {
   it('notifica le modifiche via SSE solo ai client autenticati', async () => {
     expect((await anon().call('GET', '/events')).status).toBe(401);
@@ -898,7 +917,7 @@ describe('infrastruttura', () => {
       first.close();
       const second = openDatabase(path);
       expect((second.prepare('SELECT COUNT(*) AS n FROM users').get() as { n: number }).n).toBeGreaterThan(25);
-      expect((second.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(10);
+      expect((second.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(11);
       second.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -919,7 +938,7 @@ describe('infrastruttura', () => {
         INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES ('t1', 'u1', '2026-12-01', '2099-01-01');`);
       old.close();
       const migrated = openDatabase(path);
-      expect((migrated.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(10);
+      expect((migrated.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(11);
       expect(repo.requests(migrated).map((r) => [r.id, r.status])).toEqual([['r1', 'Rifiutato (Auto 10%)']]);
       // v6: mansione rinominata in reparti e listone
       expect(repo.departments(migrated)[0]).toEqual({ id: 'OFFICE', lead: 'Lead', roles: ['Operatore Pressa Taglio', 'Altro'], stations: [] });

@@ -101,6 +101,7 @@ l'account HR iniziale, che poi crea gli altri da **Utenti & Accessi**.
 | `DATABASE_PATH` | `data/workshift.db` | Percorso del file SQLite (`:memory:` per un DB volatile) |
 | `APP_TIMEZONE` | `Europe/Rome` | Fuso per orari di timbratura e "oggi" |
 | `DEMO_MODE` | `true` in sviluppo, `false` in produzione | Dati e account demo, reset demo |
+| `SIMULATE_SHIFTS` | — | `1` (solo in demo): il simulatore genera le timbrature del reparto turno per turno, come fa la demo nel browser |
 | `ADMIN_USERNAME` / `ADMIN_PASSWORD` | — | Account HR iniziale se non esistono utenti (obbligatori fuori demo) |
 | `NODE_ENV` | — | `production` fa servire anche il client compilato da `dist/` |
 
@@ -227,6 +228,19 @@ richiedono la sessione.
   totem di oggi e nessuna uscita dal tornello), da quanto tempo, chi è entrato dal tornello ma non è ancora in
   macchina e gli ultimi cambi macchina. Si aggiorna in tempo reale a ogni scansione; nel listone, sotto ogni nome,
   compare la macchina su cui l'operatore lavora in quel momento.
+  Sotto le postazioni, **Verifiche live · turno in corso**: solo i ritardi e le timbrature non giustificate del turno
+  in corso (Mattino 06–14, Pomeriggio 14–22, Notte 22–06, più il Giornaliero 08–17). L'elenco si azzera da solo a
+  ogni cambio turno.
+- **Attesa giustificativa** (caporeparto, capoturno e HR): tutte le anomalie del reparto, giorno per giorno (ultimi 14
+  giorni) e turno per turno: non timbrato (turno iniziato senza ingresso al tornello), assenza non giustificata (turno
+  finito senza timbrature), ritardo, totem mancante (solo operatori, dopo 15 minuti dall'ingresso), ingresso o uscita
+  mancanti. Ognuna è "Attende giustificativa" oppure "Giustificativa da decidere" (giustificativa o richiesta di
+  permesso inviata); quelle approvate spariscono. La pagina segue da sola il turno in corso finché non si sceglie
+  un altro giorno o turno; il pulsante nella home mostra quante anomalie di oggi sono ancora da giustificare.
+  Da qui capoturno e caporeparto giustificano i ritardi.
+- **Tempo reale**: le pagine ricalcolano turni e anomalie ogni 30 secondi oltre che a ogni timbratura. Nella demo un
+  simulatore genera le timbrature turno per turno (ingressi, totem, uscite, con qualche ritardo, totem mancante e
+  assenza) e non tocca mai le timbrature reali o quelle di prova.
 - **Scheda lavoratore**: nel listone caporeparto e HR toccano il nome di un lavoratore per aprirne la scheda: dati
   personali (nome, cognome, cellulare, e-mail, con pulsanti Chiama / WhatsApp / Scrivi) e dati di lavoro. Nome e
   contatti modificati si riflettono anche sull'account del lavoratore.

@@ -496,3 +496,106 @@ export const shiftBreakdown = (
   groups.push({ code: 'OFF', label: 'Fuori turno', planned: off, absent: off.filter((e) => absentIds.has(e.id)) });
   return groups.filter((g) => g.planned.length > 0 || g.absent.length > 0);
 };
+
+// ---------------------------------------------------------------------------
+// Tempo reale turno per turno: turni in corso e anomalie di ciascun turno
+// ---------------------------------------------------------------------------
+export interface ShiftSlot {
+  code: ShiftCode;
+  /** Giorno in cui il turno inizia (la notte 22–06 appartiene al giorno in cui comincia) */
+  day: string;
+  start: Date;
+  end: Date;
+}
+
+/** Turni lavorativi di un giorno, con inizio e fine reali (la notte finisce il giorno dopo) */
+export const shiftSlotsOf = (day: string): ShiftSlot[] =>
+  WORKING_SHIFTS.map((code) => {
+    const def = SHIFTS[code];
+    const start = absenceStart(day, code);
+    const end = absenceStart(day, code);
+    const [eh, em] = (def.end ?? '00:00').split(':').map(Number);
+    end.setHours(eh ?? 0, em ?? 0, 0, 0);
+    if (end <= start) end.setDate(end.getDate() + 1);
+    return { code, day, start, end };
+  });
+
+/** Turni in corso adesso (anche la notte iniziata ieri) */
+export const activeShifts = (now: Date, today: string): ShiftSlot[] =>
+  [...shiftSlotsOf(addDays(today, -1)), ...shiftSlotsOf(today)].filter((s) => s.start <= now && now < s.end);
+
+/** Chiave del turno a ciclo continuo in corso (M, P o N): cambia a ogni cambio turno */
+export const currentShiftKey = (now: Date, today: string): string => {
+  const s = activeShifts(now, today).find((x) => x.code !== 'G');
+  return s ? `${s.day}|${s.code}` : today;
+};
+
+export type ShiftIssueKind = 'Non timbrato' | 'Assenza non giustificata' | 'Ritardo' | 'Manca totem' | 'Mancato Ingresso' | 'Mancata Uscita';
+export interface ShiftIssue {
+  key: string;
+  employee: Employee;
+  day: string;
+  code: ShiftCode;
+  kind: ShiftIssueKind;
+  detail: string;
+  /** Da giustificare, oppure giustificativa/richiesta già inviata e da decidere */
+  status: 'Da giustificare' | 'Giustificativa in attesa';
+}
+
+/** Minuti dopo l'ingresso al tornello entro cui l'operatore deve passare dal totem */
+export const TOTEM_GRACE_MIN = 15;
+/** Minuti dopo fine turno oltre i quali manca l'uscita */
+export const EXIT_GRACE_MIN = 60;
+
+const hm = (d: Date) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+
+/**
+ * Anomalie di un turno (in corso o concluso) non ancora giustificate: chi non ha timbrato, i ritardi,
+ * il totem mancante (solo operatori), l'ingresso o l'uscita mancanti. Si aggiorna con l'ora: un
+ * "Non timbrato" a fine turno diventa "Assenza non giustificata".
+ */
+export const shiftIssues = (
+  slot: ShiftSlot,
+  employees: Employee[],
+  attendance: Record<string, AttendanceRecord>,
+  shifts: Record<string, WeekPlan>,
+  justifications: Justification[],
+  requests: LeaveRequest[],
+  now: Date,
+  today: string,
+): ShiftIssue[] => {
+  if (now < slot.start) return [];
+  const wd = weekDayOf(slot.day);
+  const elapsed = (now.getTime() - slot.start.getTime()) / 60_000;
+  const ended = now >= slot.end;
+  const def = SHIFTS[slot.code];
+  const out: ShiftIssue[] = [];
+  for (const e of employees) {
+    if (shifts[e.id]?.[wd] !== slot.code) continue;
+    if (slot.day === today && isAbsentStatus(e)) continue;
+    const leave = requests.filter((r) => r.employeeId === e.id && r.startDate <= slot.day && r.endDate >= slot.day);
+    if (leave.some((r) => r.status === 'Approvato')) continue;
+    const rec = attendance[`${e.id}|${slot.day}`];
+    if (rec?.justified) continue;
+    const just = (kind: AnomalyKind) => justifications.find((j) => j.employeeId === e.id && j.date === slot.day && j.anomaly === kind && j.status !== 'Rifiutato');
+    const push = (kind: ShiftIssueKind, detail: string, j?: { status: string }) => {
+      if (j?.status === 'Approvato') return;
+      out.push({ key: `${e.id}|${slot.day}|${kind}`, employee: e, day: slot.day, code: slot.code, kind, detail, status: j ? 'Giustificativa in attesa' : 'Da giustificare' });
+    };
+    if (!rec?.turnstileIn) {
+      if (rec?.totemIn) push('Mancato Ingresso', `Totem ${rec.totemIn} senza ingresso al tornello`, just('Mancato Ingresso'));
+      else if (elapsed > LATE_TOLERANCE_MIN) {
+        const pending = leave.find((r) => r.status === 'In attesa');
+        push(ended ? 'Assenza non giustificata' : 'Non timbrato', ended ? `Nessuna timbratura nel turno ${def.label} ${def.start}–${def.end}` : `Turno ${def.label} iniziato alle ${def.start}, nessun ingresso al tornello`, pending);
+      }
+      continue;
+    }
+    const late = lateMinutes(rec, shifts[e.id]);
+    if (late) push('Ritardo', `Ingresso tornello ${rec.turnstileIn}, turno dalle ${def.start} (+${late} min)`, just('Ritardo'));
+    if (!e.indirect && !rec.totemIn && !rec.turnstileOut && hhmmToMinutes(hm(now)) - hhmmToMinutes(rec.turnstileIn) > TOTEM_GRACE_MIN && !ended)
+      push('Manca totem', `Entrato alle ${rec.turnstileIn}, nessun check al totem macchina`);
+    if (!rec.turnstileOut && now.getTime() > slot.end.getTime() + EXIT_GRACE_MIN * 60_000)
+      push('Mancata Uscita', `Ingresso ${rec.turnstileIn}, nessuna uscita registrata (fine turno ${def.end})`, just('Mancata Uscita'));
+  }
+  return out.sort((a, b) => a.employee.name.localeCompare(b.employee.name));
+};

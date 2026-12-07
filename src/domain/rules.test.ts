@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { buildSeed } from './seed';
 import {
+  activeShifts,
+  currentShiftKey,
+  shiftIssues,
+  shiftSlotsOf,
   absenceStart,
   absentOnDay,
   checkAbsenceThreshold,
@@ -22,7 +26,7 @@ import {
 } from './rules';
 import { can } from './permissions';
 import { buildPayrollCsv, buildPayrollJson } from './export';
-import type { DepartmentId, Employee, LeaveRequest } from './types';
+import type { DepartmentId, Employee, LeaveRequest, WeekPlan } from './types';
 
 const TODAY = '2026-12-01'; // martedì
 
@@ -291,5 +295,46 @@ describe('ritardi e divisione per turno', () => {
     for (const c of ['leave.decide', 'overtime.decide', 'analytics.view', 'roster.manage'] as const) expect(can({ role: 'CAPOTURNO' }, c)).toBe(false);
     for (const c of ['justification.decide', 'absences.view', 'shifts.manage', 'attendance.view'] as const) expect(can({ role: 'CAPOTURNO' }, c)).toBe(true);
     expect(can({ role: 'CAPOREPARTO' }, 'leave.decide')).toBe(true);
+  });
+});
+
+describe('tempo reale turno per turno', () => {
+  const emp = (id: string, extra: Partial<Employee> = {}): Employee => ({
+    id, code: id.toUpperCase(), name: id, department: 'PRESSE HF+TAGLIO', role: 'Operatore', station: 'P1', certs: [], status: 'In Servizio',
+    monthlyHours: 168, sicknessHours: 0, otherAbsenceHours: 0, overtimeHours: 0, balances: { vacationHours: 0, rolHours: 0, law104Hours: 0 }, ...extra,
+  });
+  // martedì 1 dicembre 2026
+  const day = '2026-12-01';
+  const shifts: Record<string, WeekPlan> = { a: { Mar: 'M' }, b: { Mar: 'M' }, c: { Mar: 'M' }, d: { Mar: 'M' }, capo: { Mar: 'M' }, n: { Lun: 'N' } };
+  const people = [emp('a'), emp('b'), emp('c'), emp('d'), emp('capo', { indirect: true })];
+  const slotM = shiftSlotsOf(day).find((s) => s.code === 'M')!;
+
+  it('riconosce i turni in corso, compresa la notte iniziata ieri', () => {
+    expect(activeShifts(new Date(2026, 11, 1, 3, 0), day).map((s) => `${s.day}|${s.code}`)).toEqual(['2026-11-30|N']);
+    expect(activeShifts(new Date(2026, 11, 1, 10, 0), day).map((s) => s.code).sort()).toEqual(['G', 'M']);
+    expect(currentShiftKey(new Date(2026, 11, 1, 13, 59), day)).toBe(`${day}|M`);
+    expect(currentShiftKey(new Date(2026, 11, 1, 14, 0), day)).toBe(`${day}|P`);
+  });
+
+  it('elenca non timbrati, ritardi e totem mancanti; il non timbrato a fine turno diventa assenza', () => {
+    const attendance = {
+      [`a|${day}`]: { employeeId: 'a', date: day, turnstileIn: '05:55', totemIn: '06:01', totemStation: 'P1' },
+      [`b|${day}`]: { employeeId: 'b', date: day, turnstileIn: '06:30', totemIn: '06:36', totemStation: 'P1' },
+      [`c|${day}`]: { employeeId: 'c', date: day, turnstileIn: '05:58' },
+      [`capo|${day}`]: { employeeId: 'capo', date: day, turnstileIn: '05:50' },
+    };
+    const at10 = shiftIssues(slotM, people, attendance, shifts, [], [], new Date(2026, 11, 1, 10, 0), day);
+    expect(at10.map((i) => `${i.employee.id}:${i.kind}`)).toEqual(['b:Ritardo', 'c:Manca totem', 'd:Non timbrato']);
+    const after = shiftIssues(slotM, people, attendance, shifts, [], [], new Date(2026, 11, 1, 16, 0), day);
+    expect(after.find((i) => i.employee.id === 'd')?.kind).toBe('Assenza non giustificata');
+    // con richiesta di permesso in attesa: giustificativa da decidere; approvata: sparisce
+    const pending = [{ id: 'r', employeeId: 'd', department: 'PRESSE HF+TAGLIO', type: 'Permesso ROL', startDate: day, endDate: day, status: 'In attesa', notes: '', hours: 8, createdAt: '' }] as unknown as LeaveRequest[];
+    expect(shiftIssues(slotM, people, attendance, shifts, [], pending, new Date(2026, 11, 1, 10, 0), day).find((i) => i.employee.id === 'd')?.status).toBe('Giustificativa in attesa');
+    const approved = pending.map((r) => ({ ...r, status: 'Approvato' })) as LeaveRequest[];
+    expect(shiftIssues(slotM, people, attendance, shifts, [], approved, new Date(2026, 11, 1, 10, 0), day).some((i) => i.employee.id === 'd')).toBe(false);
+  });
+
+  it('prima dell\'inizio del turno non segnala nulla', () => {
+    expect(shiftIssues(slotM, people, {}, shifts, [], [], new Date(2026, 11, 1, 5, 0), day)).toEqual([]);
   });
 });

@@ -25,6 +25,7 @@ import {
   verifyPassword,
 } from '../server/auth';
 import { loadState, openDatabase, repo, seedDatabase, transaction } from '../server/db';
+import { simulateShifts } from '../server/simulator';
 import {
   changePasswordSchema,
   createUserSchema,
@@ -168,13 +169,15 @@ export async function startDemoServer() {
   const runReminders = () => {
     try {
       sync();
-      if (services.runShiftReminders() > 0) changed();
+      // turno per turno: timbrature simulate del reparto, poi promemoria
+      const sims = simulateShifts(db, clock());
+      if (services.runShiftReminders() + sims > 0) changed();
     } catch (err) {
       console.error(err);
     }
   };
   setInterval(runReminders, 30_000);
-  setTimeout(runReminders, 2_000);
+  setTimeout(runReminders, 300);
   const json = (body: unknown, status = 200): Out => ({ status, body });
   const parse = <S extends z.ZodTypeAny>(schema: S, body: unknown): z.infer<S> => {
     const p = schema.safeParse(body ?? {});
