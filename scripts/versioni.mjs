@@ -27,7 +27,7 @@ export const COMMIT_RE = new RegExp(`^(${TIPI.join('|')})\\(([a-z0-9][a-z0-9.-]*
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trim();
 const tryGit = (...args) => {
   try {
-    return git(...args);
+    return execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
   } catch {
     return '';
   }
@@ -108,7 +108,6 @@ function writeRegistro({ version, title, keywords, branch, changes, restore }) {
     `- Branch: \`${branch}\``,
     ...(changes.length ? ['- Modifiche:', ...changes.map((c) => `  - ${c}`)] : []),
     `- Tornare a questa versione: \`npm run ripristina -- ${version}\``,
-    '',
   ].join('\n');
   s = s.replace(DETTAGLI, `${DETTAGLI}\n\n${section}`);
   writeFileSync(REGISTRO, s);
