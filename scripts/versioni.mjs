@@ -197,7 +197,7 @@ function execOk(...a) {
 function elenco() {
   const out = tryGit('for-each-ref', '--sort=-v:refname', '--format=%(refname:short)\t%(creatordate:short)\t%(contents:subject)', 'refs/tags/v*');
   if (!out) return console.log('Nessuna versione ancora.');
-  const cur = tryGit('describe', '--tags', '--match', 'v[0-9]*');
+  const cur = tryGit('describe', '--tags', '--abbrev=0', '--match', 'v[0-9]*');
   console.log('\nVersione   Data        Titolo');
   for (const line of out.split('\n')) {
     const [v, d, t] = line.split('\t');
