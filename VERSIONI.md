@@ -1,0 +1,227 @@
+# Versioni di WorkShift Pro
+
+Ogni aggiornamento dell'app ha **un branch**, **un commit per ogni risultato** (con parole chiave) e alla fine
+**una versione** (`vX.Y.Z`): un punto fisso a cui si può sempre tornare. Le versioni non si cancellano e non si spostano.
+
+## Tornare a una versione precedente
+
+**Da GitHub, senza installare niente**
+- Pagina *Releases* del repository: ogni versione ha le note e la demo in un file HTML da scaricare e aprire.
+- Pagina *Tags*: per ogni versione si può scaricare il codice (ZIP) o sfogliarlo.
+
+**Dal computer** (nella cartella del progetto)
+
+```bash
+npm run versioni
+```
+Elenco delle versioni (▶ indica quella attuale).
+
+```bash
+npm run ripristina -- v1.12.0
+```
+Apre la v1.12.0 in un branch a parte (`ripristino/v1.12.0`) per provarla: il main non cambia. Per tornare all'ultima: `git switch main`.
+
+```bash
+npm run ripristina -- v1.12.0 --main
+```
+Riporta davvero l'app alla v1.12.0: il codice torna com'era, con un nuovo commit e una nuova versione
+(la storia resta tutta, quindi anche questo si può annullare ripristinando la versione precedente).
+
+> Nella demo nel browser i dati salvati restano quelli della versione più recente: se una versione vecchia non li
+> legge bene, usa *Reset dati demo* dal menu utente.
+
+## Come nasce una versione (sempre uguale, a ogni aggiornamento)
+
+1. **Nuovo branch** per l'aggiornamento: `npm run aggiornamento -- turni-notte` → `feature/turni-notte` dal main.
+2. **Un commit per ogni risultato**, nel formato `tipo(parola-chiave): descrizione`
+   (tipi: `nuovo`, `migliora`, `correggi`, `test`, `docs`, `manutenzione`), es. `nuovo(turni-notte): turno di notte nel calendario`.
+   Il formato è controllato in automatico a ogni commit.
+3. **Rilascio**: `npm run rilascio -- "Turni di notte nel calendario" --chiavi turni,notte`
+   - verifica tipi, test e demo;
+   - calcola la versione successiva (`--tipo patch` per una correzione, `--tipo major` per un cambio grande);
+   - aggiorna questo registro e la versione in `package.json`;
+   - porta il main avanti, crea il tag della versione e invia tutto su GitHub;
+   - GitHub crea la Release con le note e la demo da scaricare.
+
+## Elenco delle versioni
+
+<!-- tabella:inizio -->
+| Versione | Data | Titolo | Parole chiave | Branch |
+|---|---|---|---|---|
+| [v1.13.0](#v1130) | 2026-12-07 | Tempo reale turno per turno | `tempo-reale` `turni` `verifiche-live` `attesa-giustificativa` `simulatore` | `feature/tempo-reale` |
+| [v1.12.0](#v1120) | 2026-12-07 | Squadra del capoturno e pagina Macchine | `capoturno` `squadra` `macchine` `soglia-assenti` | `feature/home-pulsanti` |
+| [v1.11.0](#v1110) | 2026-12-07 | Capi indiretti produttivi e home a pulsanti | `indiretti` `badge-tornello` `home-pulsanti` `pagine` | `feature/capi-indiretti` |
+| [v1.10.0](#v1100) | 2026-12-04 | Account completi, gestione HR e Face ID | `account` `gestione-hr` `face-id` `impronta` `biometria` | `feature/account-biometria` |
+| [v1.9.0](#v190) | 2026-12-04 | Capoturno e calendario per turni | `capoturno` `reparto` `calendario-turni` | `feature/capoturno` |
+| [v1.8.0](#v180) | 2026-12-03 | Postazioni dal QR del totem e macchine live | `postazioni` `totem` `macchine-live` `mansioni` | `feature/postazioni-live` |
+| [v1.7.0](#v170) | 2026-12-03 | Domande guidate e scheda lavoratore | `domande-guidate` `questionario` `scheda-lavoratore` | `feature/domande-guidate` |
+| [v1.6.0](#v160) | 2026-12-03 | Calendario assenze e questionario iniziale | `calendario-assenze` `onboarding` `contatti` | `feature/onboarding` |
+| [v1.5.0](#v150) | 2026-12-03 | Preavviso 48 ore e notifiche | `preavviso` `reparti-piccoli` `notifiche` | `feature/notifiche` |
+| [v1.4.0](#v140) | 2026-12-03 | Calendario ferie e soglia 10% | `calendario-ferie` `soglia-10` `preavviso` | `feature/calendario-ferie` |
+| [v1.3.0](#v130) | 2026-12-03 | Demo nel browser in un unico file | `demo-browser` `sqlite` `file-unico` | `feature/login-ruoli` |
+| [v1.2.0](#v120) | 2026-12-03 | Login con ruoli | `login` `ruoli` `dipendente` `caporeparto` `hr` | `feature/ruoli-accesso` |
+| [v1.1.0](#v110) | 2026-12-03 | Backend e database | `backend` `express` `sqlite` `tempo-reale` | `feature/backend-database` |
+| [v1.0.0](#v100) | 2026-12-03 | Prima versione di WorkShift Pro | `app-base` `presenze-qr` `assenteismo` | `feature/app-base` |
+<!-- tabella:fine -->
+
+## Dettagli
+
+<!-- dettagli -->
+
+### v1.13.0
+
+**Tempo reale turno per turno** · 2026-12-07
+
+- Parole chiave: `tempo-reale`, `turni`, `verifiche-live`, `attesa-giustificativa`, `simulatore`
+- Branch: `feature/tempo-reale`
+- Modifiche:
+  - Macchine: verifiche live solo con ritardi e timbrature non giustificate del turno in corso, azzerate a ogni cambio turno
+  - Pagina Attesa giustificativa: non timbrato, assenze, ritardi, totem e ingresso/uscita mancanti, giorno per giorno e turno per turno
+  - Ricalcolo ogni 30 secondi e simulatore turni nella demo
+- Tornare a questa versione: `npm run ripristina -- v1.13.0`
+
+### v1.12.0
+
+**Squadra del capoturno e pagina Macchine** · 2026-12-07
+
+- Parole chiave: `capoturno`, `squadra`, `macchine`, `soglia-assenti`
+- Branch: `feature/home-pulsanti`
+- Modifiche:
+  - Capoturno senza analytics, straordinari e listone; pagina La mia squadra con i lavoratori del suo turno
+  - Scheda reparto dei capi ridotta alla soglia di assenti con la barra
+  - Pulsante Macchine con postazioni e verifiche live
+- Tornare a questa versione: `npm run ripristina -- v1.12.0`
+
+### v1.11.0
+
+**Capi indiretti produttivi e home a pulsanti** · 2026-12-07
+
+- Parole chiave: `indiretti`, `badge-tornello`, `home-pulsanti`, `pagine`
+- Branch: `feature/capi-indiretti`
+- Modifiche:
+  - Caporeparto e capoturno con codice dipendente e badge QR solo tornello
+  - Fuori dalla soglia del 10% e dal doppio check del totem; nessuno decide le proprie richieste
+  - Home con badge QR in alto e un pulsante per ogni pagina
+- Tornare a questa versione: `npm run ripristina -- v1.11.0`
+
+### v1.10.0
+
+**Account completi, gestione HR e Face ID** · 2026-12-04
+
+- Parole chiave: `account`, `gestione-hr`, `face-id`, `impronta`, `biometria`
+- Branch: `feature/account-biometria`
+- Modifiche:
+  - Account creati da HR già completi, senza ripetere il questionario
+  - HR modifica ed elimina qualsiasi account (dimissionario fuori dal listone)
+  - Accesso con Face ID / impronta (passkey) e badge QR subito dopo il login
+- Tornare a questa versione: `npm run ripristina -- v1.10.0`
+
+### v1.9.0
+
+**Capoturno e calendario per turni** · 2026-12-04
+
+- Parole chiave: `capoturno`, `reparto`, `calendario-turni`
+- Branch: `feature/capoturno`
+- Modifiche:
+  - Ruolo capoturno
+  - Domanda sul reparto nel questionario dei capi
+  - Calendario assenze diviso per turni
+- Tornare a questa versione: `npm run ripristina -- v1.9.0`
+
+### v1.8.0
+
+**Postazioni dal QR del totem e macchine live** · 2026-12-03
+
+- Parole chiave: `postazioni`, `totem`, `macchine-live`, `mansioni`
+- Branch: `feature/postazioni-live`
+- Modifiche:
+  - Mansione Operatore Pressa Taglio
+  - Postazione assegnata dalla scansione al totem
+  - Macchine live
+- Tornare a questa versione: `npm run ripristina -- v1.8.0`
+
+### v1.7.0
+
+**Domande guidate e scheda lavoratore** · 2026-12-03
+
+- Parole chiave: `domande-guidate`, `questionario`, `scheda-lavoratore`
+- Branch: `feature/domande-guidate`
+- Modifiche:
+  - Questionario e nuovi accessi a domande guidate
+  - Scheda lavoratore aperta dal listone
+- Tornare a questa versione: `npm run ripristina -- v1.7.0`
+
+### v1.6.0
+
+**Calendario assenze e questionario iniziale** · 2026-12-03
+
+- Parole chiave: `calendario-assenze`, `onboarding`, `contatti`
+- Branch: `feature/onboarding`
+- Modifiche:
+  - Calendario assenze per il caporeparto
+  - Questionario iniziale con contatti obbligatori
+- Tornare a questa versione: `npm run ripristina -- v1.6.0`
+
+### v1.5.0
+
+**Preavviso 48 ore e notifiche** · 2026-12-03
+
+- Parole chiave: `preavviso`, `reparti-piccoli`, `notifiche`
+- Branch: `feature/notifiche`
+- Modifiche:
+  - Preavviso di 48 ore
+  - Minimo 1 assente nei reparti piccoli
+  - Notifiche al lavoratore
+- Tornare a questa versione: `npm run ripristina -- v1.5.0`
+
+### v1.4.0
+
+**Calendario ferie e soglia 10%** · 2026-12-03
+
+- Parole chiave: `calendario-ferie`, `soglia-10`, `preavviso`
+- Branch: `feature/calendario-ferie`
+- Modifiche:
+  - Calendario ferie
+  - Soglia del 10% sugli operatori
+  - Preavviso di 2 giorni
+- Tornare a questa versione: `npm run ripristina -- v1.4.0`
+
+### v1.3.0
+
+**Demo nel browser in un unico file** · 2026-12-03
+
+- Parole chiave: `demo-browser`, `sqlite`, `file-unico`
+- Branch: `feature/login-ruoli`
+- Modifiche:
+  - App, server e SQLite in un unico file HTML
+- Tornare a questa versione: `npm run ripristina -- v1.3.0`
+
+### v1.2.0
+
+**Login con ruoli** · 2026-12-03
+
+- Parole chiave: `login`, `ruoli`, `dipendente`, `caporeparto`, `hr`
+- Branch: `feature/ruoli-accesso`
+- Modifiche:
+  - Login con ruoli: dipendente, caporeparto, HR
+- Tornare a questa versione: `npm run ripristina -- v1.2.0`
+
+### v1.1.0
+
+**Backend e database** · 2026-12-03
+
+- Parole chiave: `backend`, `express`, `sqlite`, `tempo-reale`
+- Branch: `feature/backend-database`
+- Modifiche:
+  - Backend Express con database SQLite e aggiornamenti in tempo reale
+- Tornare a questa versione: `npm run ripristina -- v1.1.0`
+
+### v1.0.0
+
+**Prima versione di WorkShift Pro** · 2026-12-03
+
+- Parole chiave: `app-base`, `presenze-qr`, `assenteismo`
+- Branch: `feature/app-base`
+- Modifiche:
+  - Gestione personale, presenze QR e regola assenteismo 10%
+- Tornare a questa versione: `npm run ripristina -- v1.0.0`

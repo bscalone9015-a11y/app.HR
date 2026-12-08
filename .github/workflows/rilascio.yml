@@ -1,0 +1,54 @@
+# Una Release su GitHub per ogni versione (tag vX.Y.Z): note dal registro VERSIONI.md e
+# la demo in un unico file HTML da scaricare. Si può anche lanciare a mano per una versione esistente.
+name: Rilascio
+
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+    inputs:
+      versione:
+        description: Versione già esistente (es. v1.12.0)
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      VERSIONE: ${{ github.event.inputs.versione || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.versione || github.ref }}
+          fetch-depth: 0
+          fetch-tags: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Demo (file HTML unico)
+        id: demo
+        continue-on-error: true
+        run: npm run build:demo && cp dist-demo/workshift-demo.html "workshift-demo-$VERSIONE.html"
+      - name: Note della versione
+        run: |
+          git tag -l --format='%(contents)' "$VERSIONE" > note.md
+          if [ -f VERSIONI.md ] && grep -q "^### $VERSIONE\$" VERSIONI.md; then
+            awk -v v="### $VERSIONE" '$0==v{p=1;next} /^### v/{if(p)exit} p' VERSIONI.md > note.md
+          fi
+          printf '\n\nTornare a questa versione: `npm run ripristina -- %s`\n' "$VERSIONE" >> note.md
+      - name: Release
+        run: |
+          titolo="$VERSIONE · $(git tag -l --format='%(contents:subject)' "$VERSIONE")"
+          file=""; [ -f "workshift-demo-$VERSIONE.html" ] && file="workshift-demo-$VERSIONE.html"
+          if gh release view "$VERSIONE" >/dev/null 2>&1; then
+            gh release edit "$VERSIONE" --title "$titolo" --notes-file note.md
+            [ -n "$file" ] && gh release upload "$VERSIONE" "$file" --clobber || true
+          else
+            gh release create "$VERSIONE" $file --title "$titolo" --notes-file note.md --verify-tag
+          fi

@@ -30,6 +30,22 @@ e SQLite compilato in JavaScript (sql.js), il tutto eseguito nel browser (`demo/
 e sono condivisi tra le schede aperte. Il login vale per la singola scheda, così si possono provare due ruoli
 in due schede. Serve per mostrare l'app senza installare nulla, non per l'uso reale.
 
+
+## Versioni e ritorno alle versioni precedenti
+
+Ogni aggiornamento ha il suo branch, un commit con parole chiave per ogni risultato e una versione `vX.Y.Z`
+a cui si può sempre tornare. Registro completo e istruzioni: **[VERSIONI.md](VERSIONI.md)**.
+
+| Comando | Cosa fa |
+|---|---|
+| `npm run versioni` | Elenco delle versioni |
+| `npm run aggiornamento -- <parola-chiave>` | Nuovo branch `feature/<parola-chiave>` dal main |
+| `npm run rilascio -- "<titolo>" --chiavi a,b` | Verifiche, nuova versione, registro, main, tag e invio su GitHub |
+| `npm run ripristina -- v1.12.0` | Apre una versione precedente in un branch a parte |
+| `npm run ripristina -- v1.12.0 --main` | Riporta l'app a quella versione (nuovo commit, nessuna storia persa) |
+
+Su GitHub ogni versione ha una *Release* con le note e la demo in un file HTML da scaricare.
+
 ## Accessi e ruoli
 
 Ogni utente accede con nome utente e password. Il server decide cosa può vedere e fare:

@@ -12,7 +12,12 @@
     "start": "NODE_ENV=production node --disable-warning=ExperimentalWarning dist-server/index.js",
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.server.json && tsc -p tsconfig.demo.json",
-    "build:demo": "vite build -c vite.demo.config.ts && node scripts/inline-demo.mjs"
+    "build:demo": "vite build -c vite.demo.config.ts && node scripts/inline-demo.mjs",
+    "prepare": "node scripts/versioni.mjs hooks",
+    "aggiornamento": "node scripts/versioni.mjs nuovo",
+    "rilascio": "node scripts/versioni.mjs rilascio",
+    "versioni": "node scripts/versioni.mjs elenco",
+    "ripristina": "node scripts/versioni.mjs ripristina"
   },
   "dependencies": {
     "@noble/curves": "1.8.1",

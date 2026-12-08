@@ -1,0 +1,17 @@
+#!/bin/sh
+# Controllo del messaggio di commit: tipo(parola-chiave): descrizione
+# Esempi: nuovo(turni-notte): calendario notte · correggi(badge): QR scaduto · rilascio(v1.15.0): ...
+first=$(head -n 1 "$1")
+case "$first" in
+  Merge*|Revert*|fixup!*|squash!*|amend!*) exit 0 ;;
+esac
+if echo "$first" | grep -Eq '^(nuovo|migliora|correggi|test|docs|manutenzione|rilascio|ripristino)\([a-z0-9][a-z0-9.-]*\): .+'; then
+  exit 0
+fi
+echo "" >&2
+echo "✖ Messaggio di commit non valido: \"$first\"" >&2
+echo "  Usa: tipo(parola-chiave): descrizione" >&2
+echo "  Tipi: nuovo, migliora, correggi, test, docs, manutenzione, rilascio, ripristino" >&2
+echo "  Esempio: nuovo(turni-notte): turno di notte nel calendario assenze" >&2
+echo "" >&2
+exit 1
