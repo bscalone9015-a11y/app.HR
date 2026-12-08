@@ -17,7 +17,8 @@
     "aggiornamento": "node scripts/versioni.mjs nuovo",
     "rilascio": "node scripts/versioni.mjs rilascio",
     "versioni": "node scripts/versioni.mjs elenco",
-    "ripristina": "node scripts/versioni.mjs ripristina"
+    "ripristina": "node scripts/versioni.mjs ripristina",
+    "pubblica-tag": "node scripts/versioni.mjs pubblica-tag"
   },
   "dependencies": {
     "@noble/curves": "1.8.1",

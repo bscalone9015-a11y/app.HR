@@ -9,6 +9,7 @@
 //   npm run versioni                               elenco delle versioni
 //   npm run ripristina -- <versione>               apre la versione in un branch ripristino/<versione>
 //   npm run ripristina -- <versione> --main        riporta il main a quella versione (nuovo commit + nuova versione)
+//   npm run pubblica-tag                           crea i tag mancanti dai branch versione/… e li invia
 //
 // Non riscrive mai la storia: niente force push, i tag non si spostano.
 // ---------------------------------------------------------------------------
@@ -284,6 +285,27 @@ function ripristina() {
   console.log(`\n↩ Il main ora è uguale a ${version} (pubblicato come ${next}). Per annullare: npm run ripristina -- ${from} --main\n`);
 }
 
+/** Crea i tag mancanti dai branch versione/vX.Y.Z e li invia su GitHub (dal tuo computer) */
+function pubblicaTag() {
+  tryGit('fetch', '-q', '--tags', 'origin', '+refs/heads/versione/*:refs/remotes/origin/versione/*');
+  const created = [];
+  for (const { v } of allVersions()) {
+    if (tryGit('rev-parse', '--verify', '-q', `refs/tags/${v}`)) continue;
+    const ref = versionRef(v);
+    const subject = tryGit('log', '-1', '--format=%s', ref).replace(/^(rilascio|ripristino)\(v[\d.]+\): /, '');
+    execFileSync('git', ['tag', '-a', v, ref, '-F', '-'], { input: `${subject}\n` });
+    created.push(v);
+  }
+  if (!created.length) ok('tutti i tag esistono già in locale');
+  else ok(`tag creati: ${created.join(', ')}`);
+  try {
+    execFileSync('git', ['push', 'origin', '--tags'], { stdio: 'inherit' });
+    ok('tag inviati su GitHub. Release di una versione: Actions → Rilascio → Run workflow');
+  } catch {
+    fail('invio dei tag non riuscito: riprova con "git push origin --tags"');
+  }
+}
+
 /** Collega i controlli dei commit (eseguito da npm install) */
 function hooks() {
   if (!existsSync('.git') || !existsSync('.githooks')) return;
@@ -301,6 +323,6 @@ function note() {
 }
 
 const cmd = args.shift();
-const commands = { nuovo, rilascio, elenco, ripristina, hooks, note };
+const commands = { nuovo, rilascio, elenco, ripristina, hooks, note, 'pubblica-tag': pubblicaTag };
 if (!cmd || !commands[cmd]) fail(`Comandi: ${Object.keys(commands).join(', ')}`);
 commands[cmd]();

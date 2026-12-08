@@ -10,8 +10,8 @@ in due modi: il tag `vX.Y.Z` e il branch `versione/vX.Y.Z`. Le versioni non si c
 - Scegli il branch `versione/vX.Y.Z` dal menu dei branch: puoi sfogliare il codice di quella versione o scaricarlo
   (*Code* → *Download ZIP*).
 - Pagina *Releases*: per le versioni con il tag su GitHub ci sono le note e la demo in un file HTML da scaricare.
-  I tag creati nelle sessioni cloud di Claude restano locali (lì non è consentito inviarli): dal tuo computer
-  `git push origin --tags` li pubblica; per creare la Release di una versione già pubblicata usa
+  I tag creati nelle sessioni cloud di Claude non arrivano su GitHub (lì non è consentito inviarli): dal tuo
+  computer `npm run pubblica-tag` li ricrea dai branch `versione/…` e li pubblica; per creare la Release di una versione già pubblicata usa
   *Actions* → *Rilascio* → *Run workflow* indicando la versione.
 
 **Dal computer** (nella cartella del progetto)

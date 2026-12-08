@@ -43,6 +43,7 @@ a cui si può sempre tornare. Registro completo e istruzioni: **[VERSIONI.md](VE
 | `npm run rilascio -- "<titolo>" --chiavi a,b` | Verifiche, nuova versione, registro, main, tag e invio su GitHub |
 | `npm run ripristina -- v1.12.0` | Apre una versione precedente in un branch a parte |
 | `npm run ripristina -- v1.12.0 --main` | Riporta l'app a quella versione (nuovo commit, nessuna storia persa) |
+| `npm run pubblica-tag` | Dal tuo computer: pubblica su GitHub i tag di tutte le versioni |
 
 Su GitHub ogni versione ha il branch `versione/vX.Y.Z` (codice sfogliabile e scaricabile) e, quando il tag è pubblicato,
 una *Release* con le note e la demo in un file HTML da scaricare.
