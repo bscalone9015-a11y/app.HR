@@ -54,6 +54,7 @@ Riporta davvero l'app alla v1.12.0: il codice torna com'era, con un nuovo commit
 <!-- tabella:inizio -->
 | Versione | Data | Titolo | Parole chiave | Branch |
 |---|---|---|---|---|
+| [v1.14.1](#v1141) | 2026-12-08 | Pubblicazione dei tag dal computer | `tag` `pubblica-tag` | `feature/pubblica-tag` |
 | [v1.14.0](#v1140) | 2026-12-08 | Versioni automatiche e ritorno alle versioni precedenti | `versioni` `ripristino` `branch` `commit` `versioni-automatiche` | `feature/versioni-automatiche` |
 | [v1.13.0](#v1130) | 2026-12-07 | Tempo reale turno per turno | `tempo-reale` `turni` `verifiche-live` `attesa-giustificativa` `simulatore` | `feature/tempo-reale` |
 | [v1.12.0](#v1120) | 2026-12-07 | Squadra del capoturno e pagina Macchine | `capoturno` `squadra` `macchine` `soglia-assenti` | `feature/home-pulsanti` |
@@ -74,6 +75,16 @@ Riporta davvero l'app alla v1.12.0: il codice torna com'era, con un nuovo commit
 ## Dettagli
 
 <!-- dettagli -->
+
+### v1.14.1
+
+**Pubblicazione dei tag dal computer** · 2026-12-08
+
+- Parole chiave: `tag`, `pubblica-tag`
+- Branch: `feature/pubblica-tag`
+- Modifiche:
+  - nuovo(pubblica-tag): comando per pubblicare i tag di tutte le versioni dal computer
+- Tornare a questa versione: `npm run ripristina -- v1.14.1`
 
 ### v1.14.0
 
