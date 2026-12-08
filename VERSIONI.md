@@ -54,6 +54,7 @@ Riporta davvero l'app alla v1.12.0: il codice torna com'era, con un nuovo commit
 <!-- tabella:inizio -->
 | Versione | Data | Titolo | Parole chiave | Branch |
 |---|---|---|---|---|
+| [v1.14.0](#v1140) | 2026-12-08 | Versioni automatiche e ritorno alle versioni precedenti | `versioni` `ripristino` `branch` `commit` `versioni-automatiche` | `feature/versioni-automatiche` |
 | [v1.13.0](#v1130) | 2026-12-07 | Tempo reale turno per turno | `tempo-reale` `turni` `verifiche-live` `attesa-giustificativa` `simulatore` | `feature/tempo-reale` |
 | [v1.12.0](#v1120) | 2026-12-07 | Squadra del capoturno e pagina Macchine | `capoturno` `squadra` `macchine` `soglia-assenti` | `feature/home-pulsanti` |
 | [v1.11.0](#v1110) | 2026-12-07 | Capi indiretti produttivi e home a pulsanti | `indiretti` `badge-tornello` `home-pulsanti` `pagine` | `feature/capi-indiretti` |
@@ -73,6 +74,21 @@ Riporta davvero l'app alla v1.12.0: il codice torna com'era, con un nuovo commit
 ## Dettagli
 
 <!-- dettagli -->
+
+### v1.14.0
+
+**Versioni automatiche e ritorno alle versioni precedenti** · 2026-12-08
+
+- Parole chiave: `versioni`, `ripristino`, `branch`, `commit`, `versioni-automatiche`
+- Branch: `feature/versioni-automatiche`
+- Modifiche:
+  - nuovo(versioni-automatiche): branch, commit con parole chiave, versioni e ripristino
+  - correggi(versioni-automatiche): segna la versione attuale nell'elenco
+  - correggi(versioni-automatiche): niente messaggi tecnici e registro senza righe vuote doppie
+  - migliora(versioni-automatiche): branch versione/vX.Y.Z per ogni versione, tag inviato quando consentito
+  - correggi(versioni-automatiche): confronto con l'ultima versione anche senza tag
+  - docs(versioni-automatiche): branch versione/ e come tornare indietro da GitHub
+- Tornare a questa versione: `npm run ripristina -- v1.14.0`
 
 ### v1.13.0
 
