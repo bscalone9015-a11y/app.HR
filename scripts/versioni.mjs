@@ -56,6 +56,46 @@ function push(...refs) {
   fail(`push non riuscito per ${refs.join(' ')}: riprova con "git push -u origin ${refs.join(' ')}"`);
 }
 
+/** Invio del tag: un solo tentativo e mai bloccante (alcuni ambienti non consentono il push dei tag) */
+function pushTag(version) {
+  if (process.env.VERSIONI_NO_PUSH === '1') return;
+  try {
+    execFileSync('git', ['push', 'origin', `refs/tags/${version}`], { stdio: 'inherit' });
+    ok(`tag ${version} inviato su GitHub (la Release con la demo si crea da sola)`);
+  } catch {
+    console.warn(`⚠ Il tag ${version} non è stato inviato: resta il branch versione/${version}. Dal tuo computer: git push origin --tags`);
+  }
+}
+
+/** Riferimento di una versione: il tag se c'è, altrimenti il branch versione/<v> (anche solo su GitHub) */
+function versionRef(version) {
+  if (tryGit('rev-parse', '--verify', '-q', `refs/tags/${version}`)) return version;
+  tryGit('fetch', '-q', 'origin', `versione/${version}`);
+  for (const r of [`refs/heads/versione/${version}`, `refs/remotes/origin/versione/${version}`]) if (tryGit('rev-parse', '--verify', '-q', r)) return r;
+  return '';
+}
+
+/** Tutte le versioni (tag e branch versione/…), dalla più recente */
+function allVersions() {
+  tryGit('fetch', '-q', '--tags', 'origin', '+refs/heads/versione/*:refs/remotes/origin/versione/*');
+  const map = new Map();
+  const add = (out, re) => {
+    for (const line of out.split('\n').filter(Boolean)) {
+      const [name, date, subject] = line.split('\t');
+      const v = re.exec(name)?.[1];
+      if (v && !map.has(v)) map.set(v, { v, date, title: subject.replace(/^(rilascio|ripristino)\(v[\d.]+\): /, '') });
+    }
+  };
+  const fmt = '--format=%(refname:short)\t%(creatordate:short)\t%(contents:subject)';
+  add(tryGit('for-each-ref', fmt, 'refs/tags/v*'), /^(v\d+\.\d+\.\d+)$/);
+  add(tryGit('for-each-ref', fmt, 'refs/heads/versione/', 'refs/remotes/origin/versione/'), /versione\/(v\d+\.\d+\.\d+)$/);
+  const key = (v) => v.slice(1).split('.').map(Number);
+  return [...map.values()].sort((a, b) => {
+    const [x, y] = [key(a.v), key(b.v)];
+    return y[0] - x[0] || y[1] - x[1] || y[2] - x[2];
+  });
+}
+
 const requireClean = () => {
   if (git('status', '--porcelain')) fail('Ci sono modifiche non salvate: fai prima un commit (es. "nuovo(chiave): descrizione").');
 };
@@ -70,7 +110,7 @@ const flag = (name) => {
 /** Righe finali aggiunte ai commit di rilascio (es. firme), una per riga */
 const trailers = () => (process.env.VERSIONI_TRAILER ? `\n\n${process.env.VERSIONI_TRAILER.trim()}` : '');
 
-const lastTag = () => tryGit('describe', '--tags', '--abbrev=0', '--match', 'v[0-9]*');
+const lastTag = () => tryGit('describe', '--tags', '--abbrev=0', '--match', 'v[0-9]*') || allVersions()[0]?.v || '';
 const bump = (tag, tipo) => {
   const [maj, min, pat] = (tag || 'v0.0.0').slice(1).split('.').map(Number);
   if (tipo === 'major') return `v${maj + 1}.0.0`;
@@ -123,8 +163,11 @@ function publish({ version, title, keywords, branch, changes, restore, refs }) {
   ok(`commit ${kind}(${version})`);
   return () => {
     execFileSync('git', ['tag', '-a', version, '-F', '-'], { input: `${title}\n\nParole chiave: ${keywords.join(', ')}\nBranch: ${branch}\n${changes.map((c) => `- ${c}`).join('\n')}\n` });
-    ok(`tag ${version}`);
-    push(...refs, version);
+    // un branch fisso per ogni versione: punto di ritorno visibile su GitHub anche senza tag
+    git('branch', `versione/${version}`, version);
+    ok(`tag ${version} e branch versione/${version}`);
+    push(...refs, `versione/${version}`);
+    pushTag(version);
   };
 }
 
@@ -164,7 +207,7 @@ function rilascio() {
   }
   const prev = lastTag();
   const version = bump(prev, tipo);
-  if (tryGit('rev-parse', '--verify', `refs/tags/${version}`)) fail(`La versione ${version} esiste già.`);
+  if (versionRef(version)) fail(`La versione ${version} esiste già.`);
   const range = prev ? `${prev}..HEAD` : 'HEAD';
   const subjects = tryGit('log', '--format=%s', range).split('\n').filter((s) => s && !/^(rilascio|ripristino)\(/.test(s)).reverse();
   if (!subjects.length) fail('Nessun commit nuovo rispetto all\'ultima versione.');
@@ -194,14 +237,11 @@ function execOk(...a) {
 }
 
 function elenco() {
-  const out = tryGit('for-each-ref', '--sort=-v:refname', '--format=%(refname:short)\t%(creatordate:short)\t%(contents:subject)', 'refs/tags/v*');
-  if (!out) return console.log('Nessuna versione ancora.');
-  const cur = tryGit('describe', '--tags', '--abbrev=0', '--match', 'v[0-9]*');
+  const list = allVersions();
+  if (!list.length) return console.log('Nessuna versione ancora.');
+  const cur = lastTag();
   console.log('\nVersione   Data        Titolo');
-  for (const line of out.split('\n')) {
-    const [v, d, t] = line.split('\t');
-    console.log(`${(cur === v ? '▶ ' : '  ') + v.padEnd(9)} ${d}  ${t}`);
-  }
+  for (const { v, date, title } of list) console.log(`${(cur === v ? '▶ ' : '  ') + v.padEnd(9)} ${date}  ${title}`);
   console.log('\nDettagli e parole chiave: VERSIONI.md · Tornare a una versione: npm run ripristina -- <versione>\n');
 }
 
@@ -210,12 +250,13 @@ function ripristina() {
   const version = args[0];
   if (!version || !/^v\d+\.\d+\.\d+$/.test(version)) fail('Indica la versione: npm run ripristina -- v1.12.0   (elenco: npm run versioni)');
   tryGit('fetch', '-q', '--tags', 'origin');
-  if (!tryGit('rev-parse', '--verify', `refs/tags/${version}`)) fail(`La versione ${version} non esiste. Elenco: npm run versioni`);
+  const ref = versionRef(version);
+  if (!ref) fail(`La versione ${version} non esiste. Elenco: npm run versioni`);
   requireClean();
   if (!toMain) {
     const branch = `ripristino/${version}`;
     if (tryGit('rev-parse', '--verify', branch)) git('switch', '-q', branch);
-    else git('switch', '-q', '-c', branch, version);
+    else git('switch', '-q', '-c', branch, ref);
     ok(`sei sulla versione ${version} nel branch ${branch} (il main non è cambiato)`);
     console.log(`\nProvala con: npm install && npm run dev   ·   demo: npm run build:demo\nPer riportare il main a questa versione: git switch main && npm run ripristina -- ${version} --main\nPer tornare all'ultima versione: git switch main\n`);
     return;
@@ -227,7 +268,7 @@ function ripristina() {
   // i file tornano come nella versione scelta; la storia resta tutta (nuovo commit sopra).
   // Restano aggiornati solo gli strumenti delle versioni (registro, script, controlli, istruzioni).
   const pkgNow = JSON.parse(readFileSync('package.json', 'utf8'));
-  git('restore', `--source=${version}`, '--staged', '--worktree', ':/');
+  git('restore', `--source=${ref}`, '--staged', '--worktree', ':/');
   const keep = TOOLING.filter((f) => execOk('cat-file', '-e', `HEAD:${f}`));
   if (keep.length) git('restore', '--source=HEAD', '--staged', '--worktree', '--', ...keep);
   const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
@@ -235,7 +276,7 @@ function ripristina() {
   writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
   git('add', '-A');
   const title = `Ritorno alla versione ${version}`;
-  const subject = tryGit('for-each-ref', '--format=%(contents:subject)', `refs/tags/${version}`);
+  const subject = allVersions().find((x) => x.v === version)?.title ?? '';
   const next = bump(from, 'patch');
   const finish = publish({ version: next, title, keywords: ['ripristino', version], branch: 'main', changes: [`Codice riportato a ${version} (${subject}) a partire da ${from}`], restore: version, refs: ['main'] });
   finish();
