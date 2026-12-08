@@ -58,7 +58,7 @@ function push(...refs) {
 
 /** Invio del tag: un solo tentativo e mai bloccante (alcuni ambienti non consentono il push dei tag) */
 function pushTag(version) {
-  if (process.env.VERSIONI_NO_PUSH === '1') return;
+  if (process.env.VERSIONI_NO_PUSH === '1' || process.env.VERSIONI_NO_TAG_PUSH === '1') return console.warn(`⚠ Tag ${version} non inviato (VERSIONI_NO_TAG_PUSH): resta il branch versione/${version}.`);
   try {
     execFileSync('git', ['push', 'origin', `refs/tags/${version}`], { stdio: 'inherit' });
     ok(`tag ${version} inviato su GitHub (la Release con la demo si crea da sola)`);

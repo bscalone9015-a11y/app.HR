@@ -14,8 +14,9 @@ Ogni richiesta di modifica dell'app è un aggiornamento e segue sempre questi pa
    L'hook `.githooks/commit-msg` rifiuta i messaggi in un altro formato. Invia il branch su GitHub dopo i commit.
 3. **Rilascio** a lavoro finito e verificato: `npm run rilascio -- "<titolo>" --chiavi <a,b>`
    (`--tipo patch` per sole correzioni). Lo script esegue typecheck, test e build della demo, aggiorna
-   `VERSIONI.md` e `package.json`, porta avanti il main, crea il tag `vX.Y.Z` e invia tutto.
+   `VERSIONI.md` e `package.json`, porta avanti il main, crea il tag `vX.Y.Z` e il branch `versione/vX.Y.Z` e invia tutto.
    Nei commit fatti da Claude imposta `VERSIONI_TRAILER` con le righe di attribuzione richieste dalla sessione.
+   Nelle sessioni cloud il push dei tag non è consentito: usa `VERSIONI_NO_TAG_PUSH=1` (resta il branch `versione/…`).
 4. **Report** all'utente con la versione creata e il comando per tornarci (`npm run ripristina -- vX.Y.Z`).
 
 Se il proprietario chiede di non unire nel main, fermati dopo il punto 2 e chiedi prima del rilascio.

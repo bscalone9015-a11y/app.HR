@@ -1,13 +1,18 @@
 # Versioni di WorkShift Pro
 
-Ogni aggiornamento dell'app ha **un branch**, **un commit per ogni risultato** (con parole chiave) e alla fine
-**una versione** (`vX.Y.Z`): un punto fisso a cui si può sempre tornare. Le versioni non si cancellano e non si spostano.
+Ogni aggiornamento dell'app ha **un branch** (`feature/<parola-chiave>`), **un commit per ogni risultato** (con parole
+chiave) e alla fine **una versione** (`vX.Y.Z`): un punto fisso a cui si può sempre tornare. Ogni versione è salvata
+in due modi: il tag `vX.Y.Z` e il branch `versione/vX.Y.Z`. Le versioni non si cancellano e non si spostano.
 
 ## Tornare a una versione precedente
 
 **Da GitHub, senza installare niente**
-- Pagina *Releases* del repository: ogni versione ha le note e la demo in un file HTML da scaricare e aprire.
-- Pagina *Tags*: per ogni versione si può scaricare il codice (ZIP) o sfogliarlo.
+- Scegli il branch `versione/vX.Y.Z` dal menu dei branch: puoi sfogliare il codice di quella versione o scaricarlo
+  (*Code* → *Download ZIP*).
+- Pagina *Releases*: per le versioni con il tag su GitHub ci sono le note e la demo in un file HTML da scaricare.
+  I tag creati nelle sessioni cloud di Claude restano locali (lì non è consentito inviarli): dal tuo computer
+  `git push origin --tags` li pubblica; per creare la Release di una versione già pubblicata usa
+  *Actions* → *Rilascio* → *Run workflow* indicando la versione.
 
 **Dal computer** (nella cartella del progetto)
 
@@ -40,8 +45,9 @@ Riporta davvero l'app alla v1.12.0: il codice torna com'era, con un nuovo commit
    - verifica tipi, test e demo;
    - calcola la versione successiva (`--tipo patch` per una correzione, `--tipo major` per un cambio grande);
    - aggiorna questo registro e la versione in `package.json`;
-   - porta il main avanti, crea il tag della versione e invia tutto su GitHub;
-   - GitHub crea la Release con le note e la demo da scaricare.
+   - porta il main avanti, crea il tag e il branch `versione/vX.Y.Z` e invia tutto su GitHub;
+   - quando il tag arriva su GitHub, si crea da sola la Release con le note e la demo da scaricare.
+4. A ogni push GitHub esegue in automatico typecheck e test (*Actions* → *Verifica*).
 
 ## Elenco delle versioni
 

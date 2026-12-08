@@ -44,7 +44,8 @@ a cui si può sempre tornare. Registro completo e istruzioni: **[VERSIONI.md](VE
 | `npm run ripristina -- v1.12.0` | Apre una versione precedente in un branch a parte |
 | `npm run ripristina -- v1.12.0 --main` | Riporta l'app a quella versione (nuovo commit, nessuna storia persa) |
 
-Su GitHub ogni versione ha una *Release* con le note e la demo in un file HTML da scaricare.
+Su GitHub ogni versione ha il branch `versione/vX.Y.Z` (codice sfogliabile e scaricabile) e, quando il tag è pubblicato,
+una *Release* con le note e la demo in un file HTML da scaricare.
 
 ## Accessi e ruoli
 
