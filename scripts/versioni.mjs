@@ -208,7 +208,8 @@ function rilascio() {
   const prev = lastTag();
   const version = bump(prev, tipo);
   if (versionRef(version)) fail(`La versione ${version} esiste già.`);
-  const range = prev ? `${prev}..HEAD` : 'HEAD';
+  const prevRef = prev ? versionRef(prev) : '';
+  const range = prevRef ? `${prevRef}..HEAD` : 'HEAD';
   const subjects = tryGit('log', '--format=%s', range).split('\n').filter((s) => s && !/^(rilascio|ripristino)\(/.test(s)).reverse();
   if (!subjects.length) fail('Nessun commit nuovo rispetto all\'ultima versione.');
   const scopes = subjects.map((s) => COMMIT_RE.exec(s)?.[2]).filter(Boolean);
