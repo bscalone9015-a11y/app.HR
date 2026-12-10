@@ -4,6 +4,7 @@
 // custodita dal dispositivo, che firma la sfida inviata dal server.
 // ---------------------------------------------------------------------------
 import type { BiometricLoginInput, BiometricRegisterInput, BiometricRegisterOptions } from '../domain/api';
+import { isNativeApp, nativeInfo } from './native';
 
 const toB64url = (buf: ArrayBuffer | Uint8Array) => {
   const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
@@ -36,6 +37,8 @@ export const biometricUser = (): string | null => {
 
 /** Il dispositivo ha Face ID, Touch ID, impronta o Windows Hello utilizzabili da questa pagina? */
 export async function biometricAvailable(): Promise<boolean> {
+  // nell'app Android / iOS: Face ID / impronta del telefono tramite il ponte nativo
+  if (isNativeApp()) return nativeInfo()?.biometric.available ?? false;
   try {
     if (typeof window === 'undefined' || !window.PublicKeyCredential || !window.isSecureContext) return false;
     return await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable();
@@ -57,6 +60,7 @@ export function deviceLabel(): string {
 
 /** Nome dello sblocco biometrico tipico del dispositivo */
 export function biometricName(): string {
+  if (isNativeApp()) return nativeInfo()?.biometric.label ?? 'Impronta / volto';
   const ua = typeof navigator === 'undefined' ? '' : navigator.userAgent;
   if (/iPhone|iPad/.test(ua)) return 'Face ID / Touch ID';
   if (/Macintosh/.test(ua)) return 'Touch ID';

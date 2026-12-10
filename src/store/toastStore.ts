@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { native } from '../lib/native';
 
 export type ToastKind = 'success' | 'error' | 'warning' | 'info';
 
@@ -21,6 +22,7 @@ export const useToasts = create<ToastState>((set, get) => ({
   toasts: [],
   push: (kind, title, message) => {
     const id = ++seq;
+    native.haptic(kind === 'info' ? 'light' : kind);
     set((s) => ({ toasts: [...s.toasts.slice(-4), { id, kind, title, message }] }));
     setTimeout(() => get().dismiss(id), kind === 'error' || kind === 'warning' ? 7000 : 4000);
   },

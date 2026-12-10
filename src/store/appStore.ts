@@ -5,6 +5,7 @@
 // ---------------------------------------------------------------------------
 import { create } from 'zustand';
 import { biometricErrorMessage, rememberBiometricUser, signInWithBiometric } from '../lib/biometric';
+import { isNativeApp, native, rememberCredentials } from '../lib/native';
 import { api, ApiError, setUnauthorizedHandler } from '../api/client';
 import type { AuthConfig, EmployeeInput, MutationResponse, Notice, OnboardingInput, Snapshot } from '../domain/api';
 import type { SessionUser } from '../domain/permissions';
@@ -145,6 +146,7 @@ export const useApp = create<AppState>()((set, get) => {
     login: async (username, password) => {
       try {
         const { user } = await api.login({ username, password });
+        rememberCredentials(username, password);
         set({ ...EMPTY, auth: 'authenticated', user, status: 'loading' });
         notify({ kind: 'success', title: `Benvenuto, ${user.displayName}` });
         return true;
@@ -155,6 +157,17 @@ export const useApp = create<AppState>()((set, get) => {
     },
 
     loginBiometric: async () => {
+      // app Android / iOS: Face ID / impronta sblocca le credenziali dal portachiavi del telefono
+      if (isNativeApp()) {
+        let creds: { username: string; password: string };
+        try {
+          creds = await native.bioUnlock();
+        } catch (err) {
+          notify({ kind: 'error', title: 'Accesso biometrico non riuscito', message: err instanceof Error ? err.message : undefined });
+          return false;
+        }
+        return get().login(creds.username, creds.password);
+      }
       try {
         const { challenge } = await api.biometricLoginOptions();
         const signed = await signInWithBiometric(challenge);
@@ -178,7 +191,19 @@ export const useApp = create<AppState>()((set, get) => {
       signedOut({ kind: 'info', title: 'Disconnesso' });
     },
 
-    changePassword: (currentPassword, newPassword) => mutate(() => api.changePassword({ currentPassword, newPassword })),
+    changePassword: async (currentPassword, newPassword) => {
+      const ok = await mutate(() => api.changePassword({ currentPassword, newPassword }));
+      // nell'app: la password salvata per Face ID non vale più, si riattiva con quella nuova
+      if (ok && isNativeApp()) {
+        const status = await native.bioStatus().catch(() => null);
+        if (status?.enrolled) {
+          await native.bioDisable().catch(() => null);
+          rememberBiometricUser(null);
+          notify({ kind: 'info', title: `${status.label} disattivato`, message: 'Riattivalo dal menu utente: userà la nuova password.' });
+        }
+      }
+      return ok;
+    },
 
     connect: () => {
       void get().refresh();
