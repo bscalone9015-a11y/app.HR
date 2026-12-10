@@ -1,0 +1,16 @@
+node_modules/
+.expo/
+dist/
+web-build/
+# cartelle native generate da Expo (npx expo prebuild / run:android) — non si modificano a mano
+/android
+/ios
+# demo web generata da scripts/sync-demo.mjs
+assets/web/workshift.html
+*.jks
+*.p8
+*.p12
+*.key
+*.mobileprovision
+.env*.local
+npm-debug.*
