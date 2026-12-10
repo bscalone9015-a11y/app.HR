@@ -317,3 +317,8 @@ richiedono la sessione.
 - Un caporeparto o capoturno gestisce un solo reparto; il limitatore dei login è in memoria (si azzera al riavvio).
 - SQLite è adatto a un singolo stabilimento con un solo processo server; per più istanze conviene PostgreSQL.
   Il livello `server/db.ts` è l'unico da sostituire.
+
+## App Android e iOS
+
+La cartella [`mobile/`](mobile/README.md) contiene l'app nativa (React Native + Expo) con accesso Face ID / impronta,
+badge QR a luminosità piena e vibrazioni. Avvio su Android Studio: `cd mobile`, `npm install`, `npm run android`.
