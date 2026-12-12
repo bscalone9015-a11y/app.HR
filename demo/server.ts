@@ -110,15 +110,15 @@ export async function startDemoServer() {
   const saved = store.get(local, DB_KEY);
   DatabaseSync.initialBytes = saved ? fromB64(saved) : undefined;
   const db = openDatabase(':memory:');
-  const raw = db as unknown as DatabaseSync;
+  const raw = db.raw as unknown as DatabaseSync;
   const clock = () => new Date();
   const now = clock();
-  if (repo.isEmpty(db)) seedDatabase(db, buildSeed(toISODate(now)));
-  if (repo.userCount(db) === 0) seedDemoUsers(db, now);
+  if (await repo.isEmpty(db)) await seedDatabase(db, buildSeed(toISODate(now)));
+  if (await repo.userCount(db) === 0) await seedDemoUsers(db, now);
   // account demo salvati: il questionario non si ripropone (anche per i dati delle versioni precedenti)
-  transaction(db, () => {
-    completeDemoAccounts(db, now);
-    linkAllLeads(db, now.toISOString());
+  await transaction(db, async () => {
+    await completeDemoAccounts(db, now);
+    await linkAllLeads(db, now.toISOString());
   });
 
   const services = createServices(db, clock);
@@ -158,26 +158,26 @@ export async function startDemoServer() {
 
   const today = () => toISODate(clock());
   /** L'utente come è ora nel database (es. reparto scelto nel questionario) */
-  const freshUser = (user: SessionUser): SessionUser => {
-    const u = repo.user(db, user.id);
+  const freshUser = async (user: SessionUser): Promise<SessionUser> => {
+    const u = await repo.user(db, user.id);
     return u ? toSessionUser(u) : user;
   };
-  const snapshotFor = (user: SessionUser): Snapshot =>
-    scopeSnapshot(loadState(db), version, user, today(), user.employeeId ? repo.notificationsFor(db, user.employeeId) : []);
+  const snapshotFor = async (user: SessionUser): Promise<Snapshot> =>
+    scopeSnapshot(await loadState(db), version, user, today(), user.employeeId ? await repo.notificationsFor(db, user.employeeId) : []);
 
   // promemoria turno (10 minuti prima, lun–ven): controllati ogni 30 secondi
-  const runReminders = () => {
+  const runReminders = async () => {
     try {
       sync();
       // turno per turno: timbrature simulate del reparto, poi promemoria
-      const sims = simulateShifts(db, clock());
-      if (services.runShiftReminders() + sims > 0) changed();
+      const sims = await simulateShifts(db, clock());
+      if (await services.runShiftReminders() + sims > 0) changed();
     } catch (err) {
       console.error(err);
     }
   };
-  setInterval(runReminders, 30_000);
-  setTimeout(runReminders, 300);
+  setInterval(() => void runReminders(), 30_000);
+  setTimeout(() => void runReminders(), 300);
   const json = (body: unknown, status = 200): Out => ({ status, body });
   const parse = <S extends z.ZodTypeAny>(schema: S, body: unknown): z.infer<S> => {
     const p = schema.safeParse(body ?? {});
@@ -187,23 +187,23 @@ export async function startDemoServer() {
   const need = (actor: SessionUser, cap: Capability) => {
     if (!can(actor, cap)) throw new AppError(403, 'Operazione non consentita', 'Il tuo profilo non è abilitato a questa funzione.');
   };
-  const mutation = (actor: SessionUser, out: ServiceResult, status = 200): Out => {
+  const mutation = async (actor: SessionUser, out: ServiceResult, status = 200): Promise<Out> => {
     changed();
-    const body: MutationResponse = { ok: true, notice: out.notice, result: out.result, state: snapshotFor(freshUser(actor)) };
+    const body: MutationResponse = { ok: true, notice: out.notice, result: out.result, state: await snapshotFor(await freshUser(actor)) };
     return json(body, status);
   };
-  const hrKpis = (query: Record<string, string>) => {
+  const hrKpis = async (query: Record<string, string>) => {
     const p = hrFilterSchema.safeParse(query);
     if (!p.success) throw new AppError(400, 'Filtro non valido', firstIssue(p.error));
-    return { filter: p.data.department, kpis: computeHrKpis(loadState(db).employees, p.data.department) };
+    return { filter: p.data.department, kpis: computeHrKpis((await loadState(db)).employees, p.data.department) };
   };
 
-  function route(method: string, path: string, query: Record<string, string>, body: unknown): Out {
+  async function route(method: string, path: string, query: Record<string, string>, body: unknown): Promise<Out> {
     const token = store.get(session, TOKEN_KEY) ?? undefined;
     // ------------------------------------------------ pubbliche
     if (method === 'GET' && path === '/api/health') return json({ ok: true, version, time: clock().toISOString() });
     if (method === 'GET' && path === '/api/auth/config') {
-      const cfg: AuthConfig = { demo: true, demoPassword: DEMO_PASSWORD, demoAccounts: demoAccountList(db) };
+      const cfg: AuthConfig = { demo: true, demoPassword: DEMO_PASSWORD, demoAccounts: await demoAccountList(db) };
       return json(cfg);
     }
     if (method === 'POST' && path === '/api/auth/login') {
@@ -212,23 +212,23 @@ export async function startDemoServer() {
       const key = `browser|${username}`;
       const wait = limiter.retryAfter(key, t.getTime());
       if (wait > 0) throw new AppError(429, 'Troppi tentativi', `Account temporaneamente bloccato: riprova tra ${Math.ceil(wait / 60)} minuti.`);
-      const user = repo.userByUsername(db, username);
+      const user = await repo.userByUsername(db, username);
       const ok = user ? verifyPassword(password, user.passwordHash) : burnPasswordCheck(password);
       if (!user || !ok || !user.active) {
         limiter.fail(key, t.getTime());
         throw new AppError(401, 'Credenziali non valide', 'Nome utente o password errati.');
       }
       limiter.reset(key);
-      const s = transaction(db, () => {
-        repo.audit(db, 'auth.login', { username }, t.toISOString(), user.id);
-        return createSession(db, user.id, t);
+      const s = await transaction(db, async () => {
+        await repo.audit(db, 'auth.login', { username }, t.toISOString(), user.id);
+        return await createSession(db, user.id, t);
       });
       store.set(session, TOKEN_KEY, s.token);
       persist();
       const me: MeResponse = { user: toSessionUser(user) };
       return json(me);
     }
-    if (method === 'POST' && path === '/api/auth/biometric/login-options') return json(services.biometricLoginOptions());
+    if (method === 'POST' && path === '/api/auth/biometric/login-options') return json(await services.biometricLoginOptions());
     if (method === 'POST' && path === '/api/auth/biometric/login') {
       const input = parse(biometricLoginSchema, body);
       const t = clock();
@@ -237,26 +237,26 @@ export async function startDemoServer() {
       if (wait > 0) throw new AppError(429, 'Troppi tentativi', `Riprova tra ${Math.ceil(wait / 60)} minuti.`);
       let user;
       try {
-        user = services.loginBiometric(input, location.host);
+        user = await services.loginBiometric(input, location.host);
       } catch (e) {
         limiter.fail(key, t.getTime());
         throw e;
       }
       limiter.reset(key);
-      const s = transaction(db, () => createSession(db, user.id, t));
+      const s = await transaction(db, async () => await createSession(db, user.id, t));
       store.set(session, TOKEN_KEY, s.token);
       persist();
       return json({ user: toSessionUser(user) } satisfies MeResponse);
     }
     if (method === 'POST' && path === '/api/auth/logout') {
-      if (token) destroySession(db, token);
+      if (token) await destroySession(db, token);
       store.set(session, TOKEN_KEY, null);
       persist();
       return json({ ok: true });
     }
 
     // ------------------------------------------------ sessione richiesta
-    const record = sessionUser(db, token, clock());
+    const record = await sessionUser(db, token, clock());
     if (!record) {
       store.set(session, TOKEN_KEY, null);
       throw new AppError(401, 'Sessione scaduta', 'Accedi di nuovo per continuare.');
@@ -267,51 +267,51 @@ export async function startDemoServer() {
 
     if (method === 'GET') {
       if (path === '/api/auth/me') return json({ user: a } satisfies MeResponse);
-      if (path === '/api/state') return json(snapshotFor(a));
-      if (path === '/api/users') return json(services.listUsers(a));
-      if (path === '/api/auth/biometric') return json(services.biometricDevices(a));
-      if (path === '/api/departments') return json(repo.departments(db));
+      if (path === '/api/state') return json(await snapshotFor(a));
+      if (path === '/api/users') return json(await services.listUsers(a));
+      if (path === '/api/auth/biometric') return json(await services.biometricDevices(a));
+      if (path === '/api/departments') return json(await repo.departments(db));
       if (path === '/api/hr/kpis') {
         need(a, 'payroll.view');
-        const { filter, kpis } = hrKpis(query);
+        const { filter, kpis } = await hrKpis(query);
         return json({ scope: filter, ...kpis });
       }
       if (path === '/api/hr/export.csv') {
         need(a, 'payroll.view');
-        return { status: 200, body: buildPayrollCsv(hrKpis(query).kpis), type: 'text/csv; charset=utf-8' };
+        return { status: 200, body: buildPayrollCsv((await hrKpis(query)).kpis), type: 'text/csv; charset=utf-8' };
       }
       if (path === '/api/hr/export.json') {
         need(a, 'payroll.view');
-        const { filter, kpis } = hrKpis(query);
+        const { filter, kpis } = await hrKpis(query);
         return { status: 200, body: buildPayrollJson(kpis, filter, clock().toISOString()), type: 'application/json; charset=utf-8' };
       }
     }
     if (method === 'POST') {
-      if (path === '/api/auth/biometric/register-options') return json(services.biometricRegisterOptions(a));
-      if (path === '/api/auth/biometric/register') return mutation(a, services.registerBiometric(a, parse(biometricRegisterSchema, body), location.host), 201);
-      if (path === '/api/onboarding') return mutation(a, services.completeOnboarding(a, parse(onboardingSchema, body)));
-      if (path === '/api/auth/password') return mutation(a, services.changeOwnPassword(a, parse(changePasswordSchema, body)));
-      if (path === '/api/leave-requests') return mutation(a, services.submitLeave(a, parse(leaveSchema, body)), 201);
+      if (path === '/api/auth/biometric/register-options') return json(await services.biometricRegisterOptions(a));
+      if (path === '/api/auth/biometric/register') return await mutation(a, await services.registerBiometric(a, parse(biometricRegisterSchema, body), location.host), 201);
+      if (path === '/api/onboarding') return await mutation(a, await services.completeOnboarding(a, parse(onboardingSchema, body)));
+      if (path === '/api/auth/password') return await mutation(a, await services.changeOwnPassword(a, parse(changePasswordSchema, body)));
+      if (path === '/api/leave-requests') return await mutation(a, await services.submitLeave(a, parse(leaveSchema, body)), 201);
       if (m(/^\/api\/leave-requests\/([^/]+)\/decision$/))
-        return mutation(a, services.decideLeave(a, id(/^\/api\/leave-requests\/([^/]+)\/decision$/), parse(leaveDecisionSchema, body)));
-      if (path === '/api/justifications') return mutation(a, services.submitJustification(a, parse(justificationSchema, body)), 201);
+        return await mutation(a, await services.decideLeave(a, id(/^\/api\/leave-requests\/([^/]+)\/decision$/), parse(leaveDecisionSchema, body)));
+      if (path === '/api/justifications') return await mutation(a, await services.submitJustification(a, parse(justificationSchema, body)), 201);
       if (m(/^\/api\/justifications\/([^/]+)\/decision$/))
-        return mutation(a, services.decideJustification(a, id(/^\/api\/justifications\/([^/]+)\/decision$/), parse(decisionSchema, body).decision));
-      if (path === '/api/scans') return mutation(a, services.registerScan(a, parse(scanSchema, body)), 201);
-      if (path === '/api/employees') return mutation(a, services.upsertEmployee(a, { ...parse(employeeSchema, body), id: undefined }), 201);
+        return await mutation(a, await services.decideJustification(a, id(/^\/api\/justifications\/([^/]+)\/decision$/), parse(decisionSchema, body).decision));
+      if (path === '/api/scans') return await mutation(a, await services.registerScan(a, parse(scanSchema, body)), 201);
+      if (path === '/api/employees') return await mutation(a, await services.upsertEmployee(a, { ...parse(employeeSchema, body), id: undefined }), 201);
       if (m(/^\/api\/overtime\/([^/]+)\/decision$/))
-        return mutation(a, services.decideOvertime(a, id(/^\/api\/overtime\/([^/]+)\/decision$/), parse(decisionSchema, body).decision));
-      if (path === '/api/users') return mutation(a, services.createUser(a, parse(createUserSchema, body)), 201);
-      if (path === '/api/notifications/read') return mutation(a, services.markNotificationsRead(a));
-      if (path === '/api/notifications/test-reminder') return mutation(a, services.sendTestReminder(a));
+        return await mutation(a, await services.decideOvertime(a, id(/^\/api\/overtime\/([^/]+)\/decision$/), parse(decisionSchema, body).decision));
+      if (path === '/api/users') return await mutation(a, await services.createUser(a, parse(createUserSchema, body)), 201);
+      if (path === '/api/notifications/read') return await mutation(a, await services.markNotificationsRead(a));
+      if (path === '/api/notifications/test-reminder') return await mutation(a, await services.sendTestReminder(a));
       if (path === '/api/admin/reset') {
         need(a, 'demo.reset');
         const t = clock();
-        const again = transaction(db, () => {
-          seedDatabase(db, buildSeed(toISODate(t)), { inTransaction: true });
-          seedDemoUsers(db, t);
-          const u = repo.userByUsername(db, a.username);
-          if (u) store.set(session, TOKEN_KEY, createSession(db, u.id, t).token);
+        const again = await transaction(db, async () => {
+          await seedDatabase(db, buildSeed(toISODate(t)));
+          await seedDemoUsers(db, t);
+          const u = await repo.userByUsername(db, a.username);
+          if (u) store.set(session, TOKEN_KEY, (await createSession(db, u.id, t)).token);
           return u;
         });
         changed();
@@ -319,31 +319,31 @@ export async function startDemoServer() {
           store.set(session, TOKEN_KEY, null);
           throw new AppError(401, 'Dati demo ripristinati', 'Il tuo account non esiste più: accedi con un account demo.');
         }
-        const res: MutationResponse = { ok: true, notice: { kind: 'info', title: 'Dati demo ripristinati' }, state: snapshotFor(toSessionUser(again)) };
+        const res: MutationResponse = { ok: true, notice: { kind: 'info', title: 'Dati demo ripristinati' }, state: await snapshotFor(toSessionUser(again)) };
         return json(res);
       }
     }
     if (method === 'PUT') {
-      if (m(/^\/api\/employees\/([^/]+)$/)) return mutation(a, services.upsertEmployee(a, { ...parse(employeeSchema, body), id: id(/^\/api\/employees\/([^/]+)$/) }));
-      if (path === '/api/shifts') return mutation(a, services.setShift(a, parse(shiftSchema, body)));
+      if (m(/^\/api\/employees\/([^/]+)$/)) return await mutation(a, await services.upsertEmployee(a, { ...parse(employeeSchema, body), id: id(/^\/api\/employees\/([^/]+)$/) }));
+      if (path === '/api/shifts') return await mutation(a, await services.setShift(a, parse(shiftSchema, body)));
     }
     if (method === 'DELETE') {
-      if (path === '/api/auth/biometric') return mutation(a, services.removeBiometric(a));
-      if (m(/^\/api\/users\/([^/]+)$/)) return mutation(a, services.deleteUser(a, id(/^\/api\/users\/([^/]+)$/), parse(deleteUserSchema, body ?? {})));
+      if (path === '/api/auth/biometric') return await mutation(a, await services.removeBiometric(a));
+      if (m(/^\/api\/users\/([^/]+)$/)) return await mutation(a, await services.deleteUser(a, id(/^\/api\/users\/([^/]+)$/), parse(deleteUserSchema, body ?? {})));
     }
     if (method === 'PATCH' && m(/^\/api\/users\/([^/]+)$/))
-      return mutation(a, services.updateUser(a, id(/^\/api\/users\/([^/]+)$/), parse(updateUserSchema, body)));
+      return await mutation(a, await services.updateUser(a, id(/^\/api\/users\/([^/]+)$/), parse(updateUserSchema, body)));
     throw new AppError(404, 'Endpoint non trovato');
   }
 
   /** Esegue una richiesta /api e restituisce una Response come farebbe il server */
-  function handle(url: URL, init: RequestInit = {}): Response {
+  async function handle(url: URL, init: RequestInit = {}): Promise<Response> {
     const method = (init.method ?? 'GET').toUpperCase();
     sync();
     let out: Out;
     try {
       const body = typeof init.body === 'string' ? (JSON.parse(init.body) as unknown) : undefined;
-      out = route(method, url.pathname, Object.fromEntries(url.searchParams), body);
+      out = await route(method, url.pathname, Object.fromEntries(url.searchParams), body);
     } catch (err) {
       if (err instanceof AppError) out = { status: err.status, body: { ok: false, notice: { kind: 'error', title: err.title, message: err.detail } } };
       else {

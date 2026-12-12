@@ -25,18 +25,18 @@ const at = (base: Date, minutes: number) => new Date(base.getTime() + minutes * 
 const hhmm = (d: Date) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 
 /** Aggiorna le timbrature simulate fino a `now`. Restituisce quante ne ha cambiate. */
-export function simulateShifts(db: Db, now: Date): number {
+export async function simulateShifts(db: Db, now: Date): Promise<number> {
   const today = toISODate(now);
-  const data = loadState(db);
-  const owned = repo.simulatedKeys(db);
+  const data = await loadState(db);
+  const owned = await repo.simulatedKeys(db);
   let changed = 0;
-  transaction(db, () => {
+  await transaction(db, async () => {
     // primo avvio: le presenze di oggi ancora aperte (dati iniziali) le porta avanti il simulatore
     if (!owned.has(INIT)) {
       for (const r of Object.values(data.attendance))
         if (r.date === today && r.turnstileIn && !r.turnstileOut && !MANUAL.has(r.employeeId)) owned.add(`${r.employeeId}|${r.date}`);
       owned.add(INIT);
-      for (const k of owned) repo.addSimulatedKey(db, k);
+      for (const k of owned) await repo.addSimulatedKey(db, k);
     }
     for (let back = DAYS_BACK; back >= 0; back--) {
       const day = addDays(today, -back);
@@ -65,9 +65,9 @@ export function simulateShifts(db: Db, now: Date): number {
           if (next.turnstileIn && !next.turnstileOut && outAt <= now) next.turnstileOut = hhmm(outAt);
           if (!next.turnstileIn && !existing) continue;
           if (JSON.stringify(next) === JSON.stringify(existing)) continue;
-          repo.upsertAttendance(db, next);
+          await repo.upsertAttendance(db, next);
           if (!owned.has(key)) {
-            repo.addSimulatedKey(db, key);
+            await repo.addSimulatedKey(db, key);
             owned.add(key);
           }
           changed++;

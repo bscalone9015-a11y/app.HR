@@ -18,6 +18,7 @@ import { addDays, toISODate } from '../src/lib/dates';
 import { createApp } from './app';
 import { DEMO_PASSWORD, LoginLimiter, seedDemoUsers } from './auth';
 import { MIGRATIONS, openDatabase, repo, seedDatabase, type Db } from './db';
+import { openPglite } from './pglite';
 import { createServices } from './services';
 import { simulateShifts } from './simulator';
 
@@ -25,6 +26,17 @@ import { simulateShifts } from './simulator';
 const NOW = new Date(2026, 11, 1, 10, 0, 0);
 const TODAY = toISODate(NOW);
 const clock = () => NOW;
+
+/** Motore dei test: SQLite (app.test.ts) o PostgreSQL in memoria (app.pg.test.ts) */
+const PG = process.env.TEST_DB === 'postgres';
+let pglite: Awaited<ReturnType<typeof openPglite>> | undefined;
+const openTestDb = async (): Promise<Db> => {
+  if (!PG) return openDatabase(':memory:');
+  // una sola istanza per file (avvio lento): ogni test riparte da uno schema vuoto
+  if (pglite) await pglite.reset();
+  else pglite = await openPglite();
+  return pglite;
+};
 
 let db: Db;
 let server: Server;
@@ -38,10 +50,10 @@ interface Client {
 }
 
 const start = async (opts: { demo?: boolean } = {}) => {
-  db = openDatabase(':memory:');
-  seedDatabase(db, buildSeed(TODAY));
-  seedDemoUsers(db, NOW);
-  const app = createApp({ db, clock, demo: opts.demo ?? true, limiter: new LoginLimiter(5, 15 * 60 * 1000) });
+  db = await openTestDb();
+  await seedDatabase(db, buildSeed(TODAY));
+  await seedDemoUsers(db, NOW);
+  const app = await createApp({ db, clock, demo: opts.demo ?? true, limiter: new LoginLimiter(5, 15 * 60 * 1000) });
   server = await new Promise<Server>((resolve) => {
     const s = app.listen(0, () => resolve(s));
   });
@@ -51,7 +63,7 @@ const start = async (opts: { demo?: boolean } = {}) => {
 const stop = async () => {
   server.closeAllConnections();
   await new Promise((r) => server.close(r));
-  db.close();
+  if (!PG) await db.close();
 };
 
 const client = (cookie?: string): Client => {
@@ -414,8 +426,8 @@ describe('ruolo HR', () => {
     const text = await csv.text();
     expect(text).toContain('EMP-89471');
     expect(text).not.toContain('EMP-89421');
-    const audit = db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'payroll.export' AND user_id = 'u-hr-admin'").get() as { n: number };
-    expect(audit.n).toBe(1);
+    const audit = await db.get<{ n: unknown }>("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'payroll.export' AND user_id = 'u-hr-admin'");
+    expect(Number(audit?.n)).toBe(1);
   });
 
   it('crea, disattiva e riattiva gli accessi', async () => {
@@ -720,25 +732,25 @@ describe('regole di business', () => {
     expect((await (await as('hr.admin')).call('POST', '/notifications/read', {})).status).toBe(403);
   });
 
-  it('invia il promemoria 10 minuti prima del turno, una sola volta e solo da lunedì a venerdì', () => {
+  it('invia il promemoria 10 minuti prima del turno, una sola volta e solo da lunedì a venerdì', async () => {
     const at = (iso: string, hh: number, mm: number) => {
       const [y, m, d] = iso.split('-').map(Number);
       return new Date(y!, m! - 1, d!, hh, mm);
     };
     const run = (now: Date) => createServices(db, () => now).runShiftReminders();
-    const rossi = () => repo.notificationsFor(db, 'emp-89421').filter((n) => n.kind === 'turno');
-    expect(run(at(TODAY, 5, 40))).toBe(0);
-    expect(run(at(TODAY, 5, 52))).toBeGreaterThan(0); // tutti i turni M delle 06:00
-    expect(rossi()).toHaveLength(1);
-    expect(rossi()[0]?.title).toBe('Il tuo turno inizia tra 10 minuti');
-    expect(run(at(TODAY, 5, 55))).toBe(0); // nessun doppione
-    expect(rossi()).toHaveLength(1);
+    const rossi = async () => (await repo.notificationsFor(db, 'emp-89421')).filter((n) => n.kind === 'turno');
+    expect(await run(at(TODAY, 5, 40))).toBe(0);
+    expect(await run(at(TODAY, 5, 52))).toBeGreaterThan(0); // tutti i turni M delle 06:00
+    expect(await rossi()).toHaveLength(1);
+    expect((await rossi())[0]?.title).toBe('Il tuo turno inizia tra 10 minuti');
+    expect(await run(at(TODAY, 5, 55))).toBe(0); // nessun doppione
+    expect(await rossi()).toHaveLength(1);
     // sabato: nessun promemoria anche per chi ha il turno M
-    expect(run(at('2026-12-05', 5, 55))).toBe(0);
+    expect(await run(at('2026-12-05', 5, 55))).toBe(0);
     // malattia in corso (Qualità, turno G 08:00): nessun promemoria
-    run(at(TODAY, 7, 52));
-    expect(repo.notificationsFor(db, 'emp-89443')).toEqual([]);
-    expect(repo.notificationsFor(db, 'emp-89441').filter((n) => n.kind === 'turno')).toHaveLength(1);
+    await run(at(TODAY, 7, 52));
+    expect(await repo.notificationsFor(db, 'emp-89443')).toEqual([]);
+    expect((await repo.notificationsFor(db, 'emp-89441')).filter((n) => n.kind === 'turno')).toHaveLength(1);
   });
 
   it('in demo invia un promemoria di prova del prossimo turno', async () => {
@@ -817,8 +829,8 @@ describe('regole di business', () => {
 // ============================================================================
 describe('questionario iniziale', () => {
   // account di versioni precedenti, senza dati: il questionario serve solo a loro
-  beforeEach(() => {
-    db.exec('UPDATE users SET onboarded_at = NULL; UPDATE employees SET onboarded_at = NULL');
+  beforeEach(async () => {
+    await db.exec('UPDATE users SET onboarded_at = NULL; UPDATE employees SET onboarded_at = NULL');
   });
 
   const contacts = { firstName: 'Alessandro', lastName: 'Rossi', phone: '+39 333 765 4321', email: 'a.rossi@example.com' };
@@ -901,18 +913,18 @@ describe('questionario iniziale', () => {
 });
 
 describe('simulatore turni della demo', () => {
-  it('genera le timbrature turno per turno senza toccare quelle reali', () => {
-    const demoMissedExit = Object.values(repo.attendance(db)).find((r) => r.employeeId === 'emp-89421' && r.turnstileIn && !r.turnstileOut)!;
+  it('genera le timbrature turno per turno senza toccare quelle reali', async () => {
+    const demoMissedExit = Object.values(await repo.attendance(db)).find((r) => r.employeeId === 'emp-89421' && r.turnstileIn && !r.turnstileOut)!;
     expect(demoMissedExit).toBeDefined();
-    expect(simulateShifts(db, NOW)).toBeGreaterThan(0);
-    expect(simulateShifts(db, NOW)).toBe(0); // idempotente nello stesso minuto
+    expect(await simulateShifts(db, NOW)).toBeGreaterThan(0);
+    expect(await simulateShifts(db, NOW)).toBe(0); // idempotente nello stesso minuto
     const later = new Date(2026, 11, 1, 15, 30);
-    expect(simulateShifts(db, later)).toBeGreaterThan(0); // fine turno M: uscite, inizio turno P: ingressi
-    const att = repo.attendance(db);
+    expect(await simulateShifts(db, later)).toBeGreaterThan(0); // fine turno M: uscite, inizio turno P: ingressi
+    const att = await repo.attendance(db);
     expect(att[`emp-89421|${TODAY}`]).toBeUndefined(); // il lavoratore demo timbra dall'app
     expect(att[`${demoMissedExit.employeeId}|${demoMissedExit.date}`]?.turnstileOut).toBeUndefined(); // anomalia di prova intatta
     // i capi (indiretti) non passano mai dal totem
-    const leads = repo.employees(db).filter((e) => e.indirect).map((e) => att[`${e.id}|${TODAY}`]).filter(Boolean);
+    const leads = (await repo.employees(db)).filter((e) => e.indirect).map((e) => att[`${e.id}|${TODAY}`]).filter(Boolean);
     expect(leads.length).toBeGreaterThan(0);
     expect(leads.every((r) => !r!.totemIn)).toBe(true);
   });
@@ -940,24 +952,24 @@ describe('infrastruttura', () => {
     ctrl.abort();
   });
 
-  it('persiste dati, utenti e schema tra un riavvio e l’altro', async () => {
+  it.skipIf(PG)('persiste dati, utenti e schema tra un riavvio e l’altro', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'wsp-'));
     try {
       const path = join(dir, 'test.db');
       const first = openDatabase(path);
-      seedDatabase(first, buildSeed(TODAY));
-      seedDemoUsers(first, NOW);
-      first.close();
+      await seedDatabase(first, buildSeed(TODAY));
+      await seedDemoUsers(first, NOW);
+      await first.close();
       const second = openDatabase(path);
-      expect((second.prepare('SELECT COUNT(*) AS n FROM users').get() as { n: number }).n).toBeGreaterThan(25);
-      expect((second.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(12);
-      second.close();
+      expect((second.raw.prepare('SELECT COUNT(*) AS n FROM users').get() as { n: number }).n).toBeGreaterThan(25);
+      expect((second.raw.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(12);
+      await second.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  it('migra un database della versione precedente senza perdere le richieste', async () => {
+  it.skipIf(PG)('migra un database della versione precedente senza perdere le richieste', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'wsp-'));
     try {
       const path = join(dir, 'v2.db');
@@ -971,25 +983,25 @@ describe('infrastruttura', () => {
         INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES ('t1', 'u1', '2026-12-01', '2099-01-01');`);
       old.close();
       const migrated = openDatabase(path);
-      expect((migrated.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(12);
-      expect(repo.requests(migrated).map((r) => [r.id, r.status])).toEqual([['r1', 'Rifiutato (Auto 10%)']]);
+      expect((migrated.raw.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(12);
+      expect((await repo.requests(migrated)).map((r) => [r.id, r.status])).toEqual([['r1', 'Rifiutato (Auto 10%)']]);
       // v6: mansione rinominata in reparti e listone
-      expect(repo.departments(migrated)[0]).toEqual({ id: 'OFFICE', lead: 'Lead', roles: ['Operatore Pressa Taglio', 'Altro'], stations: [] });
-      expect(repo.employee(migrated, 'e1')?.role).toBe('Operatore Pressa Taglio');
+      expect((await repo.departments(migrated))[0]).toEqual({ id: 'OFFICE', lead: 'Lead', roles: ['Operatore Pressa Taglio', 'Altro'], stations: [] });
+      expect((await repo.employee(migrated, 'e1'))?.role).toBe('Operatore Pressa Taglio');
       // v7: utenti e sessioni conservati, nuovo ruolo capoturno ammesso (solo con reparto)
-      expect(repo.user(migrated, 'u1')).toMatchObject({ role: 'CAPOREPARTO', department: 'OFFICE' });
-      expect(repo.sessionUser(migrated, 't1', '2026-12-02')?.id).toBe('u1');
-      migrated.prepare("INSERT INTO users (id, username, display_name, password_hash, role, department, created_at) VALUES ('u2', 'turno.office', 'Turno', 'x', 'CAPOTURNO', 'OFFICE', '2026-12-01')").run();
-      expect(() => migrated.prepare("INSERT INTO users (id, username, display_name, password_hash, role, created_at) VALUES ('u3', 'turno.x', 'X', 'x', 'CAPOTURNO', '2026-12-01')").run()).toThrow();
-      migrated.prepare("UPDATE leave_requests SET status = 'Rifiutato (Auto preavviso)' WHERE id = 'r1'").run();
-      migrated.close();
+      expect(await repo.user(migrated, 'u1')).toMatchObject({ role: 'CAPOREPARTO', department: 'OFFICE' });
+      expect((await repo.sessionUser(migrated, 't1', '2026-12-02'))?.id).toBe('u1');
+      migrated.raw.prepare("INSERT INTO users (id, username, display_name, password_hash, role, department, created_at) VALUES ('u2', 'turno.office', 'Turno', 'x', 'CAPOTURNO', 'OFFICE', '2026-12-01')").run();
+      expect(() => migrated.raw.prepare("INSERT INTO users (id, username, display_name, password_hash, role, created_at) VALUES ('u3', 'turno.x', 'X', 'x', 'CAPOTURNO', '2026-12-01')").run()).toThrow();
+      migrated.raw.prepare("UPDATE leave_requests SET status = 'Rifiutato (Auto preavviso)' WHERE id = 'r1'").run();
+      await migrated.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });
 
   it('salva le password solo come hash scrypt', async () => {
-    const rows = db.prepare('SELECT password_hash FROM users').all() as { password_hash: string }[];
+    const rows = await db.all<{ password_hash: string }>('SELECT password_hash FROM users');
     expect(rows.every((r) => r.password_hash.startsWith('scrypt$') && !r.password_hash.includes(DEMO_PASSWORD))).toBe(true);
   });
 });

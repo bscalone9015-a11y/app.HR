@@ -72,32 +72,52 @@ export interface AppOptions {
 
 const PUBLIC_API = new Set(['/api/health', '/api/auth/config', '/api/auth/login', '/api/auth/biometric/login-options', '/api/auth/biometric/login']);
 
-export function createApp({ db, clock = () => new Date(), demo = false, staticDir, limiter = new LoginLimiter(), reminderIntervalMs = 0, simulate = false }: AppOptions) {
+/** Express 4 non intercetta le promesse rifiutate: ogni handler asincrono passa l'errore a next */
+function catchAsync(app: express.Express) {
+  type Handler = (req: Request, res: Response, next: NextFunction) => unknown;
+  const wrap = (fn: Handler): Handler => (req, res, next) => {
+    try {
+      const out = fn(req, res, next);
+      if (out instanceof Promise) out.catch(next);
+    } catch (err) {
+      next(err);
+    }
+  };
+  const target = app as unknown as Record<string, (...args: unknown[]) => unknown>;
+  for (const method of ['get', 'post', 'put', 'patch', 'delete', 'all', 'use']) {
+    const original = target[method]!.bind(app);
+    // le funzioni con 4 parametri sono gestori di errore: restano come sono
+    target[method] = (...args: unknown[]) => original(...args.map((a) => (typeof a === 'function' && a.length < 4 ? wrap(a as Handler) : a)));
+  }
+}
+
+export async function createApp({ db, clock = () => new Date(), demo = false, staticDir, limiter = new LoginLimiter(), reminderIntervalMs = 0, simulate = false }: AppOptions) {
   const services = createServices(db, clock);
   // capi creati con versioni precedenti: scheda lavoratore indiretta (codice dipendente, tornello)
-  transaction(db, () => linkAllLeads(db, clock().toISOString()));
+  await transaction(db, async () => await linkAllLeads(db, clock().toISOString()));
   const app = express();
+  catchAsync(app);
   let version = 1;
   const clients = new Set<Response>();
 
   const today = () => toISODate(clock());
   /** L'utente come è ora nel database (es. reparto scelto nel questionario) */
-  const freshUser = (user: SessionUser): SessionUser => {
-    const u = repo.user(db, user.id);
+  const freshUser = async (user: SessionUser): Promise<SessionUser> => {
+    const u = await repo.user(db, user.id);
     return u ? toSessionUser(u) : user;
   };
-  const snapshotFor = (user: SessionUser): Snapshot =>
-    scopeSnapshot(loadState(db), version, user, today(), user.employeeId ? repo.notificationsFor(db, user.employeeId) : []);
+  const snapshotFor = async (user: SessionUser): Promise<Snapshot> =>
+    scopeSnapshot(await loadState(db), version, user, today(), user.employeeId ? await repo.notificationsFor(db, user.employeeId) : []);
   const broadcast = () => {
     for (const res of clients) res.write(`event: change\ndata: ${JSON.stringify({ version })}\n\n`);
   };
   const actorOf = (res: Response) => res.locals.user as SessionUser;
 
   /** Promemoria turno: se ne crea qualcuno, i client si aggiornano e lo mostrano */
-  const runReminders = () => {
+  const runReminders = async () => {
     try {
-      const sims = simulate ? simulateShifts(db, clock()) : 0;
-      if (services.runShiftReminders() + sims > 0) {
+      const sims = simulate ? await simulateShifts(db, clock()) : 0;
+      if (await services.runShiftReminders() + sims > 0) {
         version++;
         broadcast();
       }
@@ -105,7 +125,7 @@ export function createApp({ db, clock = () => new Date(), demo = false, staticDi
       console.error('[promemoria]', err);
     }
   };
-  if (reminderIntervalMs > 0) setInterval(runReminders, reminderIntervalMs).unref();
+  if (reminderIntervalMs > 0) setInterval(() => void runReminders(), reminderIntervalMs).unref();
   app.locals.runReminders = runReminders;
 
   app.disable('x-powered-by');
@@ -113,7 +133,7 @@ export function createApp({ db, clock = () => new Date(), demo = false, staticDi
   app.use(express.json({ limit: '100kb' }));
 
   // ---------------------------------------------------------------- sicurezza di base
-  app.use('/api', (req, res, next) => {
+  app.use('/api', async (req, res, next) => {
     res.set({ 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
     // Anti-CSRF: le mutazioni accettano solo JSON (un form di un altro sito non può inviarlo
     // senza preflight CORS, che questo server non autorizza) e il cookie è SameSite=Lax.
@@ -123,9 +143,9 @@ export function createApp({ db, clock = () => new Date(), demo = false, staticDi
   });
 
   // ---------------------------------------------------------------- autenticazione
-  app.use('/api', (req, res, next) => {
+  app.use('/api', async (req, res, next) => {
     if (PUBLIC_API.has(req.baseUrl + req.path)) return next();
-    const user = sessionUser(db, readSessionToken(req), clock());
+    const user = await sessionUser(db, readSessionToken(req), clock());
     if (!user) {
       clearSessionCookie(req, res);
       throw new AppError(401, 'Sessione scaduta', 'Accedi di nuovo per continuare.');
@@ -141,30 +161,30 @@ export function createApp({ db, clock = () => new Date(), demo = false, staticDi
 
   /** Valida il body, esegue il servizio come utente corrente e risponde con lo stato aggiornato */
   const mutation =
-    <S extends z.ZodTypeAny>(schema: S, run: (input: z.infer<S>, actor: SessionUser, req: Request) => ServiceResult, status = 200) =>
-    (req: Request, res: Response) => {
+    <S extends z.ZodTypeAny>(schema: S, run: (input: z.infer<S>, actor: SessionUser, req: Request) => Promise<ServiceResult>, status = 200) =>
+    async (req: Request, res: Response) => {
       const parsed = schema.safeParse(req.body ?? {});
       if (!parsed.success) throw new AppError(400, 'Dati non validi', firstIssue(parsed.error));
       const actor = actorOf(res);
-      const out = run(parsed.data, actor, req);
+      const out = await run(parsed.data, actor, req);
       version++;
       broadcast();
-      const body: MutationResponse = { ok: true, notice: out.notice, result: out.result, state: snapshotFor(freshUser(actor)) };
+      const body: MutationResponse = { ok: true, notice: out.notice, result: out.result, state: await snapshotFor(await freshUser(actor)) };
       res.status(status).json(body);
     };
 
   const param = (req: Request, name: string) => String(req.params[name] ?? '');
 
-  app.get('/api/health', (_req, res) => {
+  app.get('/api/health', async (_req, res) => {
     res.json({ ok: true, version, time: clock().toISOString() });
   });
 
-  app.get('/api/auth/config', (_req, res) => {
-    const body: AuthConfig = demo ? { demo, demoPassword: DEMO_PASSWORD, demoAccounts: demoAccountList(db) } : { demo };
+  app.get('/api/auth/config', async (_req, res) => {
+    const body: AuthConfig = demo ? { demo, demoPassword: DEMO_PASSWORD, demoAccounts: await demoAccountList(db) } : { demo };
     res.json(body);
   });
 
-  app.post('/api/auth/login', (req, res) => {
+  app.post('/api/auth/login', async (req, res) => {
     const parsed = loginSchema.safeParse(req.body ?? {});
     if (!parsed.success) throw new AppError(400, 'Dati non validi', firstIssue(parsed.error));
     const { username, password } = parsed.data;
@@ -175,18 +195,18 @@ export function createApp({ db, clock = () => new Date(), demo = false, staticDi
       res.set('Retry-After', String(wait));
       throw new AppError(429, 'Troppi tentativi', `Account temporaneamente bloccato: riprova tra ${Math.ceil(wait / 60)} minuti.`);
     }
-    const user = repo.userByUsername(db, username);
+    const user = await repo.userByUsername(db, username);
     const ok = user ? verifyPassword(password, user.passwordHash) : burnPasswordCheck(password);
     if (!user || !ok || !user.active) {
       limiter.fail(key, now.getTime());
-      repo.audit(db, 'auth.login_failed', { username }, now.toISOString(), user?.id);
+      await repo.audit(db, 'auth.login_failed', { username }, now.toISOString(), user?.id);
       // stesso messaggio per utente inesistente, password errata o account disattivato
       throw new AppError(401, 'Credenziali non valide', 'Nome utente o password errati.');
     }
     limiter.reset(key);
-    const session = transaction(db, () => {
-      repo.audit(db, 'auth.login', { username }, now.toISOString(), user.id);
-      return createSession(db, user.id, now);
+    const session = await transaction(db, async () => {
+      await repo.audit(db, 'auth.login', { username }, now.toISOString(), user.id);
+      return await createSession(db, user.id, now);
     });
     setSessionCookie(req, res, session.token, session.expires);
     const body: MeResponse = { user: toSessionUser(user) };
@@ -194,10 +214,10 @@ export function createApp({ db, clock = () => new Date(), demo = false, staticDi
   });
 
   // ------------------------------------------------ Face ID / impronta (passkey WebAuthn)
-  app.post('/api/auth/biometric/login-options', (_req, res) => {
-    res.json(services.biometricLoginOptions());
+  app.post('/api/auth/biometric/login-options', async (_req, res) => {
+    res.json(await services.biometricLoginOptions());
   });
-  app.post('/api/auth/biometric/login', (req, res) => {
+  app.post('/api/auth/biometric/login', async (req, res) => {
     const parsed = biometricLoginSchema.safeParse(req.body ?? {});
     if (!parsed.success) throw new AppError(400, 'Dati non validi', firstIssue(parsed.error));
     const now = clock();
@@ -206,34 +226,34 @@ export function createApp({ db, clock = () => new Date(), demo = false, staticDi
     if (wait > 0) throw new AppError(429, 'Troppi tentativi', `Riprova tra ${Math.ceil(wait / 60)} minuti.`);
     let user;
     try {
-      user = services.loginBiometric(parsed.data, req.get('host') ?? '');
+      user = await services.loginBiometric(parsed.data, req.get('host') ?? '');
     } catch (e) {
       limiter.fail(key, now.getTime());
       throw e;
     }
     limiter.reset(key);
-    const session = transaction(db, () => createSession(db, user.id, now));
+    const session = await transaction(db, async () => await createSession(db, user.id, now));
     setSessionCookie(req, res, session.token, session.expires);
     const body: MeResponse = { user: toSessionUser(user) };
     res.json(body);
   });
-  app.get('/api/auth/biometric', (_req, res) => {
-    res.json(services.biometricDevices(actorOf(res)));
+  app.get('/api/auth/biometric', async (_req, res) => {
+    res.json(await services.biometricDevices(actorOf(res)));
   });
-  app.post('/api/auth/biometric/register-options', (_req, res) => {
-    res.json(services.biometricRegisterOptions(actorOf(res)));
+  app.post('/api/auth/biometric/register-options', async (_req, res) => {
+    res.json(await services.biometricRegisterOptions(actorOf(res)));
   });
   app.post('/api/auth/biometric/register', mutation(biometricRegisterSchema, (b, a, req) => services.registerBiometric(a, b, req.get('host') ?? ''), 201));
   app.delete('/api/auth/biometric', mutation(z.object({}), (_b, a) => services.removeBiometric(a)));
 
-  app.post('/api/auth/logout', (req, res) => {
+  app.post('/api/auth/logout', async (req, res) => {
     const token = readSessionToken(req);
-    if (token) destroySession(db, token);
+    if (token) await destroySession(db, token);
     clearSessionCookie(req, res);
     res.json({ ok: true });
   });
 
-  app.get('/api/auth/me', (_req, res) => {
+  app.get('/api/auth/me', async (_req, res) => {
     const body: MeResponse = { user: actorOf(res) };
     res.json(body);
   });
@@ -242,16 +262,16 @@ export function createApp({ db, clock = () => new Date(), demo = false, staticDi
   app.post('/api/auth/password', mutation(changePasswordSchema, (b, actor) => services.changeOwnPassword(actor, b)));
 
   // ---------------------------------------------------------------- lettura
-  app.get('/api/state', (_req, res) => {
-    res.json(snapshotFor(actorOf(res)));
+  app.get('/api/state', async (_req, res) => {
+    res.json(await snapshotFor(actorOf(res)));
   });
 
   /** Organigramma (reparti, mansioni, postazioni): serve al questionario iniziale */
-  app.get('/api/departments', (_req, res) => {
-    res.json(repo.departments(db));
+  app.get('/api/departments', async (_req, res) => {
+    res.json(await repo.departments(db));
   });
 
-  app.get('/api/events', (req, res) => {
+  app.get('/api/events', async (req, res) => {
     res.set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
     res.flushHeaders();
     // l'evento porta solo il numero di versione: ogni client rilegge il proprio perimetro
@@ -265,27 +285,27 @@ export function createApp({ db, clock = () => new Date(), demo = false, staticDi
   });
 
   // ---------------------------------------------------------------- HR / paghe
-  const hrKpis = (req: Request) => {
+  const hrKpis = async (req: Request) => {
     const parsed = hrFilterSchema.safeParse(req.query);
     if (!parsed.success) throw new AppError(400, 'Filtro non valido', firstIssue(parsed.error));
-    return { filter: parsed.data.department, kpis: computeHrKpis(loadState(db).employees, parsed.data.department) };
+    return { filter: parsed.data.department, kpis: computeHrKpis((await loadState(db)).employees, parsed.data.department) };
   };
 
-  app.get('/api/hr/kpis', requireCap('payroll.view'), (req, res) => {
-    const { filter, kpis } = hrKpis(req);
+  app.get('/api/hr/kpis', requireCap('payroll.view'), async (req, res) => {
+    const { filter, kpis } = await hrKpis(req);
     res.json({ scope: filter, ...kpis });
   });
 
-  app.get('/api/hr/export.csv', requireCap('payroll.view'), (req, res) => {
-    const { kpis } = hrKpis(req);
-    repo.audit(db, 'payroll.export', { format: 'csv', department: req.query.department ?? 'ALL' }, clock().toISOString(), actorOf(res).id);
+  app.get('/api/hr/export.csv', requireCap('payroll.view'), async (req, res) => {
+    const { kpis } = await hrKpis(req);
+    await repo.audit(db, 'payroll.export', { format: 'csv', department: req.query.department ?? 'ALL' }, clock().toISOString(), actorOf(res).id);
     res.set({ 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="buste_paga_kpi_hr.csv"' });
     res.send(buildPayrollCsv(kpis));
   });
 
-  app.get('/api/hr/export.json', requireCap('payroll.view'), (req, res) => {
-    const { filter, kpis } = hrKpis(req);
-    repo.audit(db, 'payroll.export', { format: 'json', department: filter }, clock().toISOString(), actorOf(res).id);
+  app.get('/api/hr/export.json', requireCap('payroll.view'), async (req, res) => {
+    const { filter, kpis } = await hrKpis(req);
+    await repo.audit(db, 'payroll.export', { format: 'json', department: filter }, clock().toISOString(), actorOf(res).id);
     res.set({ 'Content-Type': 'application/json; charset=utf-8', 'Content-Disposition': 'attachment; filename="estrazione_dati_hr_paghe.json"' });
     res.send(buildPayrollJson(kpis, filter, clock().toISOString()));
   });
@@ -303,30 +323,30 @@ export function createApp({ db, clock = () => new Date(), demo = false, staticDi
 
   // ---------------------------------------------------------------- notifiche del lavoratore
   app.post('/api/notifications/read', mutation(emptySchema, (_b, a) => services.markNotificationsRead(a)));
-  app.post('/api/notifications/test-reminder', (_req, _res, next) => {
+  app.post('/api/notifications/test-reminder', async (_req, _res, next) => {
     if (!demo) throw new AppError(403, 'Funzione demo', 'Disponibile solo in modalità demo.');
     next();
   }, mutation(emptySchema, (_b, a) => services.sendTestReminder(a)));
 
   // ---------------------------------------------------------------- account (HR)
-  app.get('/api/users', (_req, res) => {
-    res.json(services.listUsers(actorOf(res)));
+  app.get('/api/users', async (_req, res) => {
+    res.json(await services.listUsers(actorOf(res)));
   });
   app.post('/api/users', mutation(createUserSchema, (b, a) => services.createUser(a, b), 201));
   app.patch('/api/users/:id', mutation(updateUserSchema, (b, a, req) => services.updateUser(a, param(req, 'id'), b)));
   app.delete('/api/users/:id', mutation(deleteUserSchema, (b, a, req) => services.deleteUser(a, param(req, 'id'), b)));
 
   // ---------------------------------------------------------------- reset demo
-  app.post('/api/admin/reset', requireCap('demo.reset'), (req, res) => {
+  app.post('/api/admin/reset', requireCap('demo.reset'), async (req, res) => {
     if (!demo) throw new AppError(403, 'Reset disabilitato', 'Disponibile solo in modalità demo (DEMO_MODE=true).');
     const actor = actorOf(res);
     const now = clock();
     // i dati demo ricreano anche gli account: chi ha chiesto il reset resta collegato
-    const session = transaction(db, () => {
-      seedDatabase(db, buildSeed(toISODate(now)), { inTransaction: true });
-      seedDemoUsers(db, now);
-      const again = repo.userByUsername(db, actor.username);
-      return again ? { session: createSession(db, again.id, now), user: toSessionUser(again) } : undefined;
+    const session = await transaction(db, async () => {
+      await seedDatabase(db, buildSeed(toISODate(now)));
+      await seedDemoUsers(db, now);
+      const again = await repo.userByUsername(db, actor.username);
+      return again ? { session: await createSession(db, again.id, now), user: toSessionUser(again) } : undefined;
     });
     version++;
     broadcast();
@@ -335,7 +355,7 @@ export function createApp({ db, clock = () => new Date(), demo = false, staticDi
       throw new AppError(401, 'Dati demo ripristinati', 'Il tuo account non esiste più: accedi con un account demo.');
     }
     setSessionCookie(req, res, session.session.token, session.session.expires);
-    const body: MutationResponse = { ok: true, notice: { kind: 'info', title: 'Dati demo ripristinati' }, state: snapshotFor(session.user) };
+    const body: MutationResponse = { ok: true, notice: { kind: 'info', title: 'Dati demo ripristinati' }, state: await snapshotFor(session.user) };
     res.json(body);
   });
 

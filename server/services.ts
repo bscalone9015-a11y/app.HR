@@ -102,8 +102,8 @@ export function createServices(db: Db, clock: Clock) {
   const today = () => toISODate(clock());
   const nowIso = () => clock().toISOString();
 
-  const getEmployee = (id: string): Employee => {
-    const e = repo.employee(db, id);
+  const getEmployee = async (id: string): Promise<Employee> => {
+    const e = await repo.employee(db, id);
     if (!e) throw notFound('Lavoratore');
     return e;
   };
@@ -115,10 +115,10 @@ export function createServices(db: Db, clock: Clock) {
    * Sana la timbratura dopo l'approvazione: per mancata uscita/ingresso registra l'orario dichiarato;
    * per un ritardo l'ingresso resta quello del tornello, viene solo giustificato.
    */
-  const sanateAttendance = (j: Justification) => {
+  const sanateAttendance = async (j: Justification) => {
     if (j.anomaly === 'Ritardo') return;
-    const rec: AttendanceRecord = repo.attendanceRecord(db, j.employeeId, j.date) ?? { employeeId: j.employeeId, date: j.date };
-    repo.upsertAttendance(db, {
+    const rec: AttendanceRecord = await repo.attendanceRecord(db, j.employeeId, j.date) ?? { employeeId: j.employeeId, date: j.date };
+    await repo.upsertAttendance(db, {
       ...rec,
       ...(j.anomaly === 'Mancata Uscita' ? { turnstileOut: j.actualTime } : { turnstileIn: j.actualTime }),
       justified: true,
@@ -130,8 +130,8 @@ export function createServices(db: Db, clock: Clock) {
       throw forbidden(actor.role === 'CAPOTURNO' ? 'Le tue richieste le decide il caporeparto.' : "Le tue richieste le decide l'ufficio HR.");
   };
 
-  const notify = (employeeId: string, kind: NotificationKind, title: string, message: string, dedupeKey?: string) =>
-    repo.insertNotification(db, { id: uid('ntf'), employeeId, kind, title, message, createdAt: nowIso() }, dedupeKey);
+  const notify = async (employeeId: string, kind: NotificationKind, title: string, message: string, dedupeKey?: string) =>
+    await repo.insertNotification(db, { id: uid('ntf'), employeeId, kind, title, message, createdAt: nowIso() }, dedupeKey);
 
   const requireEmployee = (actor: SessionUser, e: Employee) => {
     if (!canActOnEmployee(actor, e)) throw forbidden('Il lavoratore non rientra nel tuo perimetro.');
@@ -141,17 +141,17 @@ export function createServices(db: Db, clock: Clock) {
   };
 
   /** Inserisce o aggiorna un lavoratore del listone (da chiamare dentro una transazione) */
-  const saveEmployee = (actor: SessionUser, input: EmployeeInput): ServiceResult<Employee> => {
+  const saveEmployee = async (actor: SessionUser, input: EmployeeInput): Promise<ServiceResult<Employee>> => {
     requireCap(actor, 'roster.manage');
     const code = input.code.trim().toUpperCase();
     const name = input.name.trim();
-    const existing = input.id ? repo.employee(db, input.id) : undefined;
+    const existing = input.id ? await repo.employee(db, input.id) : undefined;
     if (input.id && !existing) throw notFound('Lavoratore');
     if (existing) requireDepartment(actor, existing.department);
     requireDepartment(actor, input.department);
-    const clash = repo.employees(db).find((e) => e.code === code && e.id !== existing?.id);
+    const clash = (await repo.employees(db)).find((e) => e.code === code && e.id !== existing?.id);
     if (clash) throw new AppError(409, 'Matricola duplicata', `${code} è già assegnata a ${clash.name}.`);
-    if (!repo.department(db, input.department)) throw notFound('Reparto');
+    if (!await repo.department(db, input.department)) throw notFound('Reparto');
 
     // i dati di busta paga restano di competenza HR
     const payroll = can(actor, 'payroll.edit')
@@ -170,8 +170,8 @@ export function createServices(db: Db, clock: Clock) {
       email: input.email ?? existing?.email,
       onboardedAt: existing?.onboardedAt,
     };
-    writeEmployee(employee, existing);
-    repo.audit(db, existing ? 'employee.updated' : 'employee.created', { id: employee.id, code }, nowIso(), actor.id);
+    await writeEmployee(employee, existing);
+    await repo.audit(db, existing ? 'employee.updated' : 'employee.created', { id: employee.id, code }, nowIso(), actor.id);
     return {
       result: employee,
       notice: { kind: 'success', title: existing ? 'Lavoratore aggiornato' : 'Lavoratore aggiunto', message: `${name} (${code}) — ${employee.department}` },
@@ -179,38 +179,38 @@ export function createServices(db: Db, clock: Clock) {
   };
 
   /** Scrittura del lavoratore con gli effetti collegati: turni iniziali, cambio reparto, nome dell'account */
-  const writeEmployee = (employee: Employee, existing?: Employee) => {
-    repo.upsertEmployee(db, employee);
+  const writeEmployee = async (employee: Employee, existing?: Employee) => {
+    await repo.upsertEmployee(db, employee);
     if (!existing) {
       const plan: WeekPlan = { Lun: 'G', Mar: 'G', Mer: 'G', Gio: 'G', Ven: 'G', Sab: 'R', Dom: 'R' };
-      for (const [day, c] of Object.entries(plan)) repo.setShift(db, employee.id, day as keyof WeekPlan, c);
+      for (const [day, c] of Object.entries(plan)) await repo.setShift(db, employee.id, day as keyof WeekPlan, c);
     } else if (existing.department !== employee.department) {
       // le richieste attive seguono il lavoratore nel nuovo reparto
-      repo.moveEmployeeRequests(db, employee.id, employee.department);
-      repo.moveEmployeeJustifications(db, employee.id, employee.department);
+      await repo.moveEmployeeRequests(db, employee.id, employee.department);
+      await repo.moveEmployeeJustifications(db, employee.id, employee.department);
     }
-    for (const u of repo.users(db)) {
+    for (const u of await repo.users(db)) {
       if (u.employeeId !== employee.id) continue;
-      if (u.displayName !== employee.name) repo.updateUserProfile(db, u.id, employee.name, u.department);
-      if (u.phone !== employee.phone || u.email !== employee.email) repo.setUserContacts(db, u.id, employee.phone, employee.email);
+      if (u.displayName !== employee.name) await repo.updateUserProfile(db, u.id, employee.name, u.department);
+      if (u.phone !== employee.phone || u.email !== employee.email) await repo.setUserContacts(db, u.id, employee.phone, employee.email);
     }
   };
 
   /** Prima matricola libera (EMP-numero successivo al più alto) */
-  const nextEmployeeCode = () => nextEmployeeCodeIn(db);
+  const nextEmployeeCode = async () => await nextEmployeeCodeIn(db);
 
   return {
-    submitLeave(actor: SessionUser, input: LeaveInput): ServiceResult<LeaveRequest> {
-      return transaction(db, () => {
-        const employee = getEmployee(input.employeeId);
+    async submitLeave(actor: SessionUser, input: LeaveInput): Promise<ServiceResult<LeaveRequest>> {
+      return await transaction(db, async () => {
+        const employee = await getEmployee(input.employeeId);
         requireEmployee(actor, employee);
-        const dept = repo.department(db, employee.department);
+        const dept = await repo.department(db, employee.department);
         if (!dept) throw notFound('Reparto');
         if (input.endDate < input.startDate)
           throw new AppError(400, 'Date non valide', 'La data di fine deve essere uguale o successiva alla data di inizio.');
         if (!isWeekday(input.startDate) || !isWeekday(input.endDate))
           throw new AppError(400, 'Giorno non lavorativo', 'Inizio e fine della richiesta devono cadere tra lunedì e venerdì.');
-        const shiftCode = repo.shifts(db)[employee.id]?.[weekDayOf(input.startDate)];
+        const shiftCode = (await repo.shifts(db))[employee.id]?.[weekDayOf(input.startDate)];
         // permesso a ore: un solo giorno, causale ammessa, orario calcolato dal turno pianificato
         let partial: LeaveRequest['partial'];
         if (input.partial) {
@@ -237,7 +237,7 @@ export function createServices(db: Db, clock: Clock) {
           : absenceStart(input.startDate, shiftCode);
         const notice = checkNotice(input.type, start, clock());
         const threshold = notice.allowed && !partial
-          ? checkAbsenceThreshold(employee, dept, repo.employees(db), repo.requests(db), input.startDate, input.endDate, today())
+          ? checkAbsenceThreshold(employee, dept, await repo.employees(db), await repo.requests(db), input.startDate, input.endDate, today())
           : undefined;
         const status: LeaveRequest['status'] = !notice.allowed ? 'Rifiutato (Auto preavviso)' : partial || threshold?.allowed ? 'In attesa' : 'Rifiutato (Auto 10%)';
         const reason = notice.reason ?? threshold?.reason;
@@ -258,9 +258,9 @@ export function createServices(db: Db, clock: Clock) {
           hours: 0, // nessuna ora in busta paga finché non approvata
           partial,
         };
-        repo.insertRequest(db, request);
-        if (!accepted && reason) notify(employee.id, 'rifiuto', `${input.type} ${status === 'Rifiutato (Auto preavviso)' ? 'rifiutato: preavviso' : 'rifiutato: soglia 10%'}`, reason);
-        repo.audit(db, accepted ? 'leave.submitted' : 'leave.auto_rejected', { id: request.id, employeeId: employee.id, status, day: threshold?.day }, now, actor.id);
+        await repo.insertRequest(db, request);
+        if (!accepted && reason) await notify(employee.id, 'rifiuto', `${input.type} ${status === 'Rifiutato (Auto preavviso)' ? 'rifiutato: preavviso' : 'rifiutato: soglia 10%'}`, reason);
+        await repo.audit(db, accepted ? 'leave.submitted' : 'leave.auto_rejected', { id: request.id, employeeId: employee.id, status, day: threshold?.day }, now, actor.id);
         return {
           result: request,
           notice: accepted
@@ -270,10 +270,10 @@ export function createServices(db: Db, clock: Clock) {
       });
     },
 
-    decideLeave(actor: SessionUser, id: string, input: LeaveDecisionInput): ServiceResult<LeaveRequest> {
-      return transaction(db, () => {
+    async decideLeave(actor: SessionUser, id: string, input: LeaveDecisionInput): Promise<ServiceResult<LeaveRequest>> {
+      return await transaction(db, async () => {
         requireCap(actor, 'leave.decide');
-        const req = repo.request(db, id);
+        const req = await repo.request(db, id);
         if (!req) throw notFound('Richiesta');
         requireDepartment(actor, req.department);
         requireNotSelf(actor, req.employeeId);
@@ -281,41 +281,40 @@ export function createServices(db: Db, clock: Clock) {
         const now = nowIso();
         if (input.decision === 'Rifiutato') {
           const why = input.reason?.trim() || `Rifiutata da ${actor.displayName}`;
-          repo.decideRequest(db, id, 'Rifiutato', now, 0, why);
+          await repo.decideRequest(db, id, 'Rifiutato', now, 0, why);
           const period = req.startDate === req.endDate ? `${formatDate(req.startDate)}${req.partial ? `, ${partialLabel(req.partial)}` : ''}` : `${formatDate(req.startDate)} → ${formatDate(req.endDate)}`;
-          notify(req.employeeId, 'rifiuto', `${req.type} rifiutato dal caporeparto`, `${period}. Motivo: ${why}`);
-          repo.audit(db, 'leave.rejected', { id }, now, actor.id);
-          return { result: repo.request(db, id), notice: { kind: 'info', title: 'Richiesta rifiutata' } };
+          await notify(req.employeeId, 'rifiuto', `${req.type} rifiutato dal caporeparto`, `${period}. Motivo: ${why}`);
+          await repo.audit(db, 'leave.rejected', { id }, now, actor.id);
+          return { result: await repo.request(db, id), notice: { kind: 'info', title: 'Richiesta rifiutata' } };
         }
-        const employee = getEmployee(req.employeeId);
+        const employee = await getEmployee(req.employeeId);
         const hours = requestHours(req);
         const balanceKey = BALANCE_FOR_LEAVE[req.type];
         if (balanceKey && employee.balances[balanceKey] < hours)
           throw new AppError(422, 'Saldo insufficiente', `${employee.name} ha ${employee.balances[balanceKey]}h di ${req.type}, servono ${hours}h.`);
         // il permesso a ore non cambia lo stato del lavoratore: resta in servizio per il resto del turno
         const coversToday = !req.partial && rangesOverlap(req.startDate, req.endDate, today(), today());
-        repo.upsertEmployee(db, {
+        await repo.upsertEmployee(db, {
           ...employee,
           sicknessHours: req.type === 'Malattia' ? employee.sicknessHours + hours : employee.sicknessHours,
           otherAbsenceHours: req.type !== 'Malattia' ? employee.otherAbsenceHours + hours : employee.otherAbsenceHours,
           balances: balanceKey ? { ...employee.balances, [balanceKey]: employee.balances[balanceKey] - hours } : employee.balances,
           status: coversToday ? (req.type === 'Malattia' ? 'Malattia' : 'Assente / Permesso') : employee.status,
         });
-        repo.decideRequest(db, id, 'Approvato', now, hours);
-        repo.audit(db, 'leave.approved', { id, hours }, now, actor.id);
+        await repo.decideRequest(db, id, 'Approvato', now, hours);
+        await repo.audit(db, 'leave.approved', { id, hours }, now, actor.id);
         return {
-          result: repo.request(db, id),
+          result: await repo.request(db, id),
           notice: { kind: 'success', title: 'Richiesta approvata', message: `${hours}h di ${req.type} registrate in busta paga.` },
         };
       });
     },
 
-    submitJustification(actor: SessionUser, input: JustificationInput): ServiceResult<Justification> {
-      return transaction(db, () => {
-        const employee = getEmployee(input.employeeId);
+    async submitJustification(actor: SessionUser, input: JustificationInput): Promise<ServiceResult<Justification>> {
+      return await transaction(db, async () => {
+        const employee = await getEmployee(input.employeeId);
         requireEmployee(actor, employee);
-        const dup = repo
-          .justifications(db)
+        const dup = (await repo.justifications(db))
           .find((j) => j.employeeId === employee.id && j.date === input.date && j.anomaly === input.anomaly && j.status !== 'Rifiutato');
         if (dup) throw new AppError(409, 'Giustificativa già inviata', `Stato: ${dup.status}.`);
         // giustificata direttamente dal caporeparto/capoturno del reparto: approvata subito
@@ -332,13 +331,13 @@ export function createServices(db: Db, clock: Clock) {
           status: 'In attesa',
           createdAt: nowIso(),
         };
-        repo.insertJustification(db, j);
-        repo.audit(db, 'justification.submitted', { id: j.id, byLead }, j.createdAt, actor.id);
+        await repo.insertJustification(db, j);
+        await repo.audit(db, 'justification.submitted', { id: j.id, byLead }, j.createdAt, actor.id);
         if (byLead) {
-          sanateAttendance(j);
-          repo.decideJustification(db, j.id, 'Approvato', j.createdAt);
+          await sanateAttendance(j);
+          await repo.decideJustification(db, j.id, 'Approvato', j.createdAt);
           return {
-            result: repo.justification(db, j.id),
+            result: await repo.justification(db, j.id),
             notice: { kind: 'success', title: `${j.anomaly} giustificato`, message: `${employee.name} · ${formatDate(j.date)} · ${j.reason}.` },
           };
         }
@@ -346,22 +345,22 @@ export function createServices(db: Db, clock: Clock) {
       });
     },
 
-    decideJustification(actor: SessionUser, id: string, decision: 'Approvato' | 'Rifiutato'): ServiceResult<Justification> {
-      return transaction(db, () => {
+    async decideJustification(actor: SessionUser, id: string, decision: 'Approvato' | 'Rifiutato'): Promise<ServiceResult<Justification>> {
+      return await transaction(db, async () => {
         requireCap(actor, 'justification.decide');
-        const j = repo.justification(db, id);
+        const j = await repo.justification(db, id);
         if (!j) throw notFound('Giustificativa');
         requireDepartment(actor, j.department);
         requireNotSelf(actor, j.employeeId);
         if (j.status !== 'In attesa') throw new AppError(409, 'Giustificativa già decisa', `Stato attuale: ${j.status}.`);
         const now = nowIso();
-        if (decision === 'Approvato') sanateAttendance(j);
-        repo.decideJustification(db, id, decision, now);
+        if (decision === 'Approvato') await sanateAttendance(j);
+        await repo.decideJustification(db, id, decision, now);
         if (decision === 'Rifiutato')
-          notify(j.employeeId, 'rifiuto', 'Giustificativa rifiutata', `${j.anomaly} del ${formatDate(j.date)}: la timbratura non è stata sanata. Contatta il caporeparto.`);
-        repo.audit(db, `justification.${decision === 'Approvato' ? 'approved' : 'rejected'}`, { id }, now, actor.id);
+          await notify(j.employeeId, 'rifiuto', 'Giustificativa rifiutata', `${j.anomaly} del ${formatDate(j.date)}: la timbratura non è stata sanata. Contatta il caporeparto.`);
+        await repo.audit(db, `justification.${decision === 'Approvato' ? 'approved' : 'rejected'}`, { id }, now, actor.id);
         return {
-          result: repo.justification(db, id),
+          result: await repo.justification(db, id),
           notice:
             decision === 'Approvato'
               ? { kind: 'success', title: 'Giustificativa approvata', message: 'Timbratura sanata nel log presenze.' }
@@ -370,14 +369,14 @@ export function createServices(db: Db, clock: Clock) {
       });
     },
 
-    registerScan(actor: SessionUser, input: ScanInput): ServiceResult<AttendanceRecord> {
-      return transaction(db, () => {
+    async registerScan(actor: SessionUser, input: ScanInput): Promise<ServiceResult<AttendanceRecord>> {
+      return await transaction(db, async () => {
         requireCap(actor, 'scans.manage');
-        const employee = getEmployee(input.employeeId);
+        const employee = await getEmployee(input.employeeId);
         const now = clock();
         const date = toISODate(now);
         const time = nowHHMM(now);
-        const rec: AttendanceRecord = repo.attendanceRecord(db, employee.id, date) ?? { employeeId: employee.id, date };
+        const rec: AttendanceRecord = await repo.attendanceRecord(db, employee.id, date) ?? { employeeId: employee.id, date };
         let next: AttendanceRecord;
         let notice: Notice;
         if (input.target === 'TORNELLO') {
@@ -396,7 +395,7 @@ export function createServices(db: Db, clock: Clock) {
             ? { kind: 'success', title: 'Timbratura acquisita', message: `${employee.name}: 2° Check — totem ${station} alle ${time}` }
             : { kind: 'warning', title: 'Doppio check incompleto', message: `${employee.name}: check totem ${station} alle ${time} senza ingresso al tornello, verrà segnalata un'anomalia.` };
         }
-        repo.upsertAttendance(db, next);
+        await repo.upsertAttendance(db, next);
         const scan: ScanEvent = {
           id: uid('scan'),
           employeeId: employee.id,
@@ -405,49 +404,49 @@ export function createServices(db: Db, clock: Clock) {
           at: now.toISOString(),
           token: input.token,
         };
-        repo.insertScan(db, scan);
+        await repo.insertScan(db, scan);
         // il QR del totem assegna la macchina: la postazione del listone segue l'ultima scansione
         if (input.target === 'TOTEM' && next.totemStation) {
           const status = employee.status === 'In Servizio' ? 'In Turno' : employee.status;
-          if (status !== employee.status || next.totemStation !== employee.station) repo.upsertEmployee(db, { ...employee, status, station: next.totemStation });
+          if (status !== employee.status || next.totemStation !== employee.station) await repo.upsertEmployee(db, { ...employee, status, station: next.totemStation });
         }
-        repo.audit(db, 'scan.registered', { employeeId: employee.id, target: input.target }, scan.at, actor.id);
+        await repo.audit(db, 'scan.registered', { employeeId: employee.id, target: input.target }, scan.at, actor.id);
         return { result: next, notice };
       });
     },
 
-    upsertEmployee(actor: SessionUser, input: EmployeeInput): ServiceResult<Employee> {
-      return transaction(db, () => saveEmployee(actor, input));
+    async upsertEmployee(actor: SessionUser, input: EmployeeInput): Promise<ServiceResult<Employee>> {
+      return await transaction(db, async () => await saveEmployee(actor, input));
     },
 
-    setShift(actor: SessionUser, input: ShiftInput): ServiceResult {
-      return transaction(db, () => {
+    async setShift(actor: SessionUser, input: ShiftInput): Promise<ServiceResult> {
+      return await transaction(db, async () => {
         requireCap(actor, 'shifts.manage');
-        requireEmployee(actor, getEmployee(input.employeeId));
-        repo.setShift(db, input.employeeId, input.day, input.code);
-        repo.audit(db, 'shift.set', { ...input }, nowIso(), actor.id);
+        requireEmployee(actor, await getEmployee(input.employeeId));
+        await repo.setShift(db, input.employeeId, input.day, input.code);
+        await repo.audit(db, 'shift.set', { ...input }, nowIso(), actor.id);
         return { notice: { kind: 'success', title: 'Turno aggiornato', message: `${input.day}: ${SHIFTS[input.code].label}` } };
       });
     },
 
-    decideOvertime(actor: SessionUser, key: string, decision: 'Approvato' | 'Rifiutato'): ServiceResult<{ key: string; status: OvertimeDecision }> {
-      return transaction(db, () => {
+    async decideOvertime(actor: SessionUser, key: string, decision: 'Approvato' | 'Rifiutato'): Promise<ServiceResult<{ key: string; status: OvertimeDecision }>> {
+      return await transaction(db, async () => {
         requireCap(actor, 'overtime.decide');
-        const prev = repo.overtimeDecisionHours(db, key);
+        const prev = await repo.overtimeDecisionHours(db, key);
         const prevStatus = prev?.status ?? 'In attesa';
-        const entry = detectOvertime(repo.employees(db), repo.attendance(db), repo.shifts(db), repo.overtimeDecisions(db)).find((o) => o.key === key);
+        const entry = detectOvertime(await repo.employees(db), await repo.attendance(db), await repo.shifts(db), await repo.overtimeDecisions(db)).find((o) => o.key === key);
         if (!entry) throw notFound('Straordinario');
         requireDepartment(actor, entry.department);
         requireNotSelf(actor, entry.employeeId);
         if (prevStatus === decision) throw new AppError(409, `Straordinario già ${decision.toLowerCase()}`);
-        const employee = getEmployee(entry.employeeId);
+        const employee = await getEmployee(entry.employeeId);
         // le ore entrano in busta paga solo con l'approvazione e si stornano (stesse ore) se la decisione viene ribaltata
         const delta = decision === 'Approvato' ? entry.extraHours : prevStatus === 'Approvato' ? -(prev?.hours ?? entry.extraHours) : 0;
-        repo.upsertEmployee(db, { ...employee, overtimeHours: Math.max(0, employee.overtimeHours + delta) });
-        repo.setOvertimeDecision(db, key, decision, decision === 'Approvato' ? entry.extraHours : 0, nowIso());
+        await repo.upsertEmployee(db, { ...employee, overtimeHours: Math.max(0, employee.overtimeHours + delta) });
+        await repo.setOvertimeDecision(db, key, decision, decision === 'Approvato' ? entry.extraHours : 0, nowIso());
         if (decision === 'Rifiutato')
-          notify(entry.employeeId, 'rifiuto', 'Straordinario non approvato', `${formatDate(entry.date)}: ${entry.extraHours}h oltre il turno non saranno pagate.`);
-        repo.audit(db, `overtime.${decision === 'Approvato' ? 'approved' : 'rejected'}`, { key, delta }, nowIso(), actor.id);
+          await notify(entry.employeeId, 'rifiuto', 'Straordinario non approvato', `${formatDate(entry.date)}: ${entry.extraHours}h oltre il turno non saranno pagate.`);
+        await repo.audit(db, `overtime.${decision === 'Approvato' ? 'approved' : 'rejected'}`, { key, delta }, nowIso(), actor.id);
         return {
           result: { key, status: decision },
           notice:
@@ -459,10 +458,10 @@ export function createServices(db: Db, clock: Clock) {
     },
 
     // ------------------------------------------------------------------ notifiche
-    markNotificationsRead(actor: SessionUser): ServiceResult {
-      return transaction(db, () => {
+    async markNotificationsRead(actor: SessionUser): Promise<ServiceResult> {
+      return await transaction(db, async () => {
         if (!actor.employeeId) throw forbidden('Le notifiche sono riservate ai lavoratori.');
-        repo.markNotificationsRead(db, actor.employeeId, nowIso());
+        await repo.markNotificationsRead(db, actor.employeeId, nowIso());
         return { notice: { kind: 'info', title: 'Notifiche lette' } };
       });
     },
@@ -471,31 +470,31 @@ export function createServices(db: Db, clock: Clock) {
      * Promemoria turno: per ogni lavoratore il cui turno di oggi (lun–ven) inizia entro 10 minuti
      * crea una notifica, una sola volta per turno. Restituisce quante notifiche ha creato.
      */
-    runShiftReminders(): number {
-      return transaction(db, () => {
+    async runShiftReminders(): Promise<number> {
+      return await transaction(db, async () => {
         const now = clock();
         const day = toISODate(now);
-        const shifts = repo.shifts(db);
-        const requests = repo.requests(db);
+        const shifts = await repo.shifts(db);
+        const requests = await repo.requests(db);
         let created = 0;
-        for (const e of repo.employees(db)) {
+        for (const e of await repo.employees(db)) {
           const r = dueShiftReminder(e, shifts[e.id], requests, now, day);
-          if (r && notify(e.id, 'turno', reminderTitle(r), reminderMessage(e.station, r), `turno|${e.id}|${r.date}`)) created++;
+          if (r && await notify(e.id, 'turno', reminderTitle(r), reminderMessage(e.station, r), `turno|${e.id}|${r.date}`)) created++;
         }
-        if (created) repo.audit(db, 'notify.shift_reminders', { created, day }, nowIso());
+        if (created) await repo.audit(db, 'notify.shift_reminders', { created, day }, nowIso());
         return created;
       });
     },
 
     /** Solo demo: invia subito al lavoratore il promemoria del suo prossimo turno */
-    sendTestReminder(actor: SessionUser): ServiceResult {
-      return transaction(db, () => {
+    async sendTestReminder(actor: SessionUser): Promise<ServiceResult> {
+      return await transaction(db, async () => {
         if (!actor.employeeId) throw forbidden('Le notifiche sono riservate ai lavoratori.');
-        const e = getEmployee(actor.employeeId);
+        const e = await getEmployee(actor.employeeId);
         const now = clock();
-        const r = nextShiftReminder(e, repo.shifts(db)[e.id], repo.requests(db), now, toISODate(now));
+        const r = nextShiftReminder(e, (await repo.shifts(db))[e.id], await repo.requests(db), now, toISODate(now));
         if (!r) throw new AppError(404, 'Nessun turno in programma', 'Non ci sono turni lavorativi da lunedì a venerdì nelle prossime due settimane.');
-        notify(e.id, 'turno', `${reminderTitle(r)} (prova)`, reminderMessage(e.station, r));
+        await notify(e.id, 'turno', `${reminderTitle(r)} (prova)`, reminderMessage(e.station, r));
         return { notice: { kind: 'info', title: 'Promemoria di prova inviato' } };
       });
     },
@@ -506,9 +505,9 @@ export function createServices(db: Db, clock: Clock) {
      * Questionario del primo accesso: contatti dell'account (tutti i ruoli), dati del listone
      * confermati dal lavoratore, reparto di assegnazione di caporeparto e capoturno.
      */
-    completeOnboarding(actor: SessionUser, input: OnboardingInput): ServiceResult<SessionUser> {
-      return transaction(db, () => {
-        const user = repo.user(db, actor.id);
+    async completeOnboarding(actor: SessionUser, input: OnboardingInput): Promise<ServiceResult<SessionUser>> {
+      return await transaction(db, async () => {
+        const user = await repo.user(db, actor.id);
         if (!user) throw notFound('Utente');
         // account già salvato: i dati li modifica solo l'HR (l'HR può aggiornare i propri)
         if (user.onboardedAt && user.role !== 'HR')
@@ -520,8 +519,8 @@ export function createServices(db: Db, clock: Clock) {
         if (user.role === 'DIPENDENTE') {
           const p = input.profile;
           if (!p) throw new AppError(400, 'Dati mancanti', 'Conferma i tuoi dati del listone.');
-          const e = getEmployee(user.employeeId ?? '');
-          const dept = repo.department(db, p.department);
+          const e = await getEmployee(user.employeeId ?? '');
+          const dept = await repo.department(db, p.department);
           if (!dept) throw notFound('Reparto');
           // mansione e postazione tra quelle del reparto (o quelle già assegnate)
           if (!dept.roles.includes(p.role) && p.role !== e.role) throw new AppError(400, 'Mansione non valida', `Scegli una mansione del reparto ${dept.id}.`);
@@ -531,28 +530,28 @@ export function createServices(db: Db, clock: Clock) {
           if (next.name !== e.name) changes.push(`nome ${next.name}`);
           if (next.department !== e.department) changes.push(`reparto ${e.department} → ${next.department}`);
           if (next.role !== e.role) changes.push(`mansione ${next.role}`);
-          writeEmployee(next, e);
-          repo.audit(db, 'onboarding.employee', { id: e.id, changes }, now, actor.id);
+          await writeEmployee(next, e);
+          await repo.audit(db, 'onboarding.employee', { id: e.id, changes }, now, actor.id);
         }
 
         let department = user.department;
         if (isDeptLead(user.role)) {
           // "A quale reparto sei assegnato?": il listone di ogni reparto mostra il suo responsabile
-          const dept = repo.department(db, input.department ?? '');
+          const dept = await repo.department(db, input.department ?? '');
           if (!dept) throw new AppError(400, 'Reparto mancante', 'Indica a quale reparto sei assegnato.');
           if (dept.id !== user.department) changes.push(`reparto ${user.department ?? '—'} → ${dept.id}`);
           department = dept.id;
           if (user.role === 'CAPOREPARTO' && dept.lead !== displayName) {
-            repo.setDepartmentLead(db, dept.id, displayName);
+            await repo.setDepartmentLead(db, dept.id, displayName);
             changes.push(`caporeparto ${dept.id}: ${displayName}`);
           }
         }
 
-        repo.setUserContacts(db, user.id, input.phone, input.email, now);
-        if (displayName !== user.displayName || department !== user.department) repo.updateUserProfile(db, user.id, displayName, department);
-        linkLeadEmployee(db, repo.user(db, user.id) as UserRecord, now);
-        repo.audit(db, 'onboarding.completed', { role: user.role, department }, now, actor.id);
-        const updated = repo.user(db, user.id) as UserRecord;
+        await repo.setUserContacts(db, user.id, input.phone, input.email, now);
+        if (displayName !== user.displayName || department !== user.department) await repo.updateUserProfile(db, user.id, displayName, department);
+        await linkLeadEmployee(db, await repo.user(db, user.id) as UserRecord, now);
+        await repo.audit(db, 'onboarding.completed', { role: user.role, department }, now, actor.id);
+        const updated = await repo.user(db, user.id) as UserRecord;
         const parts = [
           changes.length ? `Listone aggiornato: ${changes.join(', ')}.` : user.role === 'DIPENDENTE' ? 'Dati del listone confermati.' : '',
           isDeptLead(user.role) && department ? `Reparto assegnato: ${department}.` : '',
@@ -564,17 +563,17 @@ export function createServices(db: Db, clock: Clock) {
       });
     },
 
-    listUsers(actor: SessionUser): UserAccount[] {
+    async listUsers(actor: SessionUser): Promise<UserAccount[]> {
       requireCap(actor, 'users.manage');
-      return repo.users(db).map(toAccount);
+      return (await repo.users(db)).map(toAccount);
     },
 
     /**
      * Nuovo accesso. Per il dipendente il reparto scelto aggiorna subito il listone:
      * crea il lavoratore (con la prima matricola libera) o sposta/aggiorna quello indicato.
      */
-    createUser(actor: SessionUser, input: CreateUserInput): ServiceResult<UserAccount> {
-      return transaction(db, () => {
+    async createUser(actor: SessionUser, input: CreateUserInput): Promise<ServiceResult<UserAccount>> {
+      return await transaction(db, async () => {
         requireCap(actor, 'users.manage');
         const displayName = joinName(input.firstName, input.lastName);
         let employeeId: string | undefined;
@@ -582,19 +581,19 @@ export function createServices(db: Db, clock: Clock) {
         let roster = '';
 
         if (input.role === 'DIPENDENTE') {
-          const dept = repo.department(db, input.department ?? '');
+          const dept = await repo.department(db, input.department ?? '');
           if (!dept) throw notFound('Reparto');
-          const existing = input.employeeId ? getEmployee(input.employeeId) : undefined;
-          if (existing && repo.users(db).some((u) => u.employeeId === existing.id)) throw new AppError(409, 'Account già presente', `${existing.name} ha già un accesso.`);
+          const existing = input.employeeId ? await getEmployee(input.employeeId) : undefined;
+          if (existing && (await repo.users(db)).some((u) => u.employeeId === existing.id)) throw new AppError(409, 'Account già presente', `${existing.name} ha già un accesso.`);
           const role = input.jobRole ?? '';
           // postazione assegnata dal QR del totem al primo check in macchina
           const station = existing && existing.department === dept.id ? existing.station : '';
           if (!dept.roles.includes(role) && role !== existing?.role) throw new AppError(400, 'Mansione non valida', `Scegli una mansione del reparto ${dept.id}.`);
-          const code = existing?.code ?? nextEmployeeCode();
+          const code = existing?.code ?? await nextEmployeeCode();
           const employee: Employee = existing
             ? { ...existing, name: displayName, department: dept.id, role, station, phone: input.phone, email: input.email, onboardedAt: existing.onboardedAt ?? nowIso() }
             : { id: code.toLowerCase(), code, name: displayName, department: dept.id, role, station, certs: [], status: 'In Servizio', ...PAYROLL_DEFAULTS, phone: input.phone, email: input.email, onboardedAt: nowIso() };
-          writeEmployee(employee, existing);
+          await writeEmployee(employee, existing);
           employeeId = employee.id;
           defaultUsername = code.toLowerCase();
           roster = !existing
@@ -602,13 +601,13 @@ export function createServices(db: Db, clock: Clock) {
             : existing.department !== dept.id
               ? `Spostato nel listone ${dept.id}.`
               : `Listone ${dept.id} aggiornato.`;
-          repo.audit(db, existing ? 'employee.updated' : 'employee.created', { id: employee.id, code, via: 'user.create' }, nowIso(), actor.id);
+          await repo.audit(db, existing ? 'employee.updated' : 'employee.created', { id: employee.id, code, via: 'user.create' }, nowIso(), actor.id);
         }
-        if (isDeptLead(input.role) && !repo.department(db, input.department ?? '')) throw notFound('Reparto');
+        if (isDeptLead(input.role) && !await repo.department(db, input.department ?? '')) throw notFound('Reparto');
 
         const username = input.username ?? defaultUsername ?? '';
         if (!username) throw new AppError(400, 'Nome utente obbligatorio');
-        if (repo.userByUsername(db, username)) throw new AppError(409, 'Nome utente già in uso', username);
+        if (await repo.userByUsername(db, username)) throw new AppError(409, 'Nome utente già in uso', username);
         const user: UserRecord = {
           id: `u-${randomUUID()}`,
           username,
@@ -624,11 +623,11 @@ export function createServices(db: Db, clock: Clock) {
           // l'HR ha già inserito tutti i dati: al primo accesso niente questionario
           onboardedAt: nowIso(),
         };
-        repo.insertUser(db, user);
+        await repo.insertUser(db, user);
         // caporeparto e capoturno timbrano anche loro: scheda lavoratore indiretta con codice dipendente
-        const lead = linkLeadEmployee(db, user, user.createdAt);
+        const lead = await linkLeadEmployee(db, user, user.createdAt);
         if (lead) roster = `Codice dipendente ${lead.code} (indiretto: solo tornello).`;
-        repo.audit(db, 'user.created', { id: user.id, username: user.username, role: user.role }, user.createdAt, actor.id);
+        await repo.audit(db, 'user.created', { id: user.id, username: user.username, role: user.role }, user.createdAt, actor.id);
         return {
           result: toAccount(user),
           notice: { kind: 'success', title: 'Accesso creato', message: [`${displayName} · utente ${username}.`, roster].filter(Boolean).join(' ') },
@@ -640,10 +639,10 @@ export function createServices(db: Db, clock: Clock) {
      * HR: modifica qualsiasi account. Nome e contatti si riflettono sul listone; per un dipendente
      * il cambio di reparto sposta il lavoratore (con mansione del nuovo reparto) e le sue richieste aperte.
      */
-    updateUser(actor: SessionUser, id: string, input: UpdateUserInput): ServiceResult<UserAccount> {
-      return transaction(db, () => {
+    async updateUser(actor: SessionUser, id: string, input: UpdateUserInput): Promise<ServiceResult<UserAccount>> {
+      return await transaction(db, async () => {
         requireCap(actor, 'users.manage');
-        const user = repo.user(db, id);
+        const user = await repo.user(db, id);
         if (!user) throw notFound('Utente');
         if (input.active === false && user.id === actor.id) throw new AppError(409, 'Non puoi disattivare il tuo account');
         const messages: string[] = [];
@@ -658,12 +657,12 @@ export function createServices(db: Db, clock: Clock) {
         const phone = input.phone ?? user.phone;
         const email = input.email ?? user.email;
         let department = isDeptLead(role) ? (input.department ?? user.department) : undefined;
-        if (isDeptLead(role) && !repo.department(db, department ?? '')) throw new AppError(400, 'Seleziona il reparto');
+        if (isDeptLead(role) && !await repo.department(db, department ?? '')) throw new AppError(400, 'Seleziona il reparto');
         if (role === 'HR') department = undefined;
 
         if (user.role === 'DIPENDENTE' && user.employeeId) {
-          const e = getEmployee(user.employeeId);
-          const dept = repo.department(db, input.department ?? e.department);
+          const e = await getEmployee(user.employeeId);
+          const dept = await repo.department(db, input.department ?? e.department);
           if (!dept) throw notFound('Reparto');
           const moved = dept.id !== e.department;
           const jobRole = input.jobRole ?? (moved ? '' : e.role);
@@ -678,7 +677,7 @@ export function createServices(db: Db, clock: Clock) {
             station: moved ? '' : e.station,
           };
           if (JSON.stringify(next) !== JSON.stringify(e)) {
-            writeEmployee(next, e);
+            await writeEmployee(next, e);
             if (moved) messages.push(`spostato nel listone ${dept.id}`);
             else messages.push('listone aggiornato');
           }
@@ -687,73 +686,73 @@ export function createServices(db: Db, clock: Clock) {
         const changedProfile =
           displayName !== user.displayName || role !== user.role || (department ?? null) !== (user.department ?? null) || phone !== user.phone || email !== user.email;
         if (changedProfile) {
-          repo.updateUserAccount(db, { id, displayName, role, department, phone, email });
-          linkLeadEmployee(db, repo.user(db, id) as UserRecord, nowIso());
+          await repo.updateUserAccount(db, { id, displayName, role, department, phone, email });
+          await linkLeadEmployee(db, await repo.user(db, id) as UserRecord, nowIso());
           if (role !== user.role) messages.push(`ruolo ${user.role} → ${role}`);
           if (isDeptLead(role) && department !== user.department) messages.push(`reparto ${department}`);
           if (displayName !== user.displayName || phone !== user.phone || email !== user.email) messages.push('dati personali aggiornati');
           // cambia il perimetro: la sessione aperta va rifatta
-          if ((role !== user.role || department !== user.department) && id !== actor.id) repo.deleteUserSessions(db, id);
+          if ((role !== user.role || department !== user.department) && id !== actor.id) await repo.deleteUserSessions(db, id);
         }
         if (input.active !== undefined && input.active !== user.active) {
-          repo.setUserActive(db, id, input.active);
-          if (!input.active) repo.deleteUserSessions(db, id);
+          await repo.setUserActive(db, id, input.active);
+          if (!input.active) await repo.deleteUserSessions(db, id);
           messages.push(input.active ? 'account riattivato' : 'account disattivato');
         }
         if (input.password) {
-          repo.setUserPassword(db, id, hashPassword(input.password));
-          if (id !== actor.id) repo.deleteUserSessions(db, id);
+          await repo.setUserPassword(db, id, hashPassword(input.password));
+          if (id !== actor.id) await repo.deleteUserSessions(db, id);
           messages.push('password reimpostata');
         }
-        repo.audit(db, 'user.updated', { id, changes: messages }, nowIso(), actor.id);
+        await repo.audit(db, 'user.updated', { id, changes: messages }, nowIso(), actor.id);
         return {
-          result: toAccount(repo.user(db, id) as UserRecord),
+          result: toAccount(await repo.user(db, id) as UserRecord),
           notice: { kind: 'success', title: `Account ${user.username} aggiornato`, message: messages.join(', ') || 'Nessuna modifica' },
         };
       });
     },
 
     /** HR: elimina un account (es. dimissioni); per un dipendente, a scelta, anche dal listone */
-    deleteUser(actor: SessionUser, id: string, input: DeleteUserInput): ServiceResult {
-      return transaction(db, () => {
+    async deleteUser(actor: SessionUser, id: string, input: DeleteUserInput): Promise<ServiceResult> {
+      return await transaction(db, async () => {
         requireCap(actor, 'users.manage');
-        const user = repo.user(db, id);
+        const user = await repo.user(db, id);
         if (!user) throw notFound('Utente');
         if (user.id === actor.id) throw new AppError(409, 'Non puoi eliminare il tuo account');
-        if (user.role === 'HR' && repo.users(db).filter((u) => u.role === 'HR' && u.active).length <= 1)
+        if (user.role === 'HR' && (await repo.users(db)).filter((u) => u.role === 'HR' && u.active).length <= 1)
           throw new AppError(409, "Serve almeno un account HR attivo");
-        repo.deleteUser(db, id); // sessioni e passkey vanno via a cascata
+        await repo.deleteUser(db, id); // sessioni e passkey vanno via a cascata
         let roster = '';
         if (input.removeFromRoster && user.employeeId) {
-          const e = repo.employee(db, user.employeeId);
+          const e = await repo.employee(db, user.employeeId);
           if (e) {
-            repo.deleteEmployee(db, e.id);
+            await repo.deleteEmployee(db, e.id);
             roster = ` ${e.name} (${e.code}) tolto dal listone ${e.department}.`;
           }
         }
-        repo.audit(db, 'user.deleted', { id, username: user.username, role: user.role, removeFromRoster: !!input.removeFromRoster }, nowIso(), actor.id);
+        await repo.audit(db, 'user.deleted', { id, username: user.username, role: user.role, removeFromRoster: !!input.removeFromRoster }, nowIso(), actor.id);
         return { notice: { kind: 'success', title: 'Account eliminato', message: `${user.displayName} · ${user.username}.${roster}` } };
       });
     },
 
     // ------------------------------------------------------------------ accesso biometrico
-    biometricRegisterOptions(actor: SessionUser): BiometricRegisterOptions {
+    async biometricRegisterOptions(actor: SessionUser): Promise<BiometricRegisterOptions> {
       return {
         challenge: challenges.issue(clock().getTime(), actor.id),
         rpName: 'WorkShift Pro',
         user: { id: toB64url(new TextEncoder().encode(actor.id)), name: actor.username, displayName: actor.displayName },
-        excludeCredentials: repo.biometricCredentials(db, actor.id).map((c) => c.id),
+        excludeCredentials: (await repo.biometricCredentials(db, actor.id)).map((c) => c.id),
       };
     },
 
-    registerBiometric(actor: SessionUser, input: BiometricRegisterInput, host: string): ServiceResult<BiometricDevice> {
-      return transaction(db, () => {
+    async registerBiometric(actor: SessionUser, input: BiometricRegisterInput, host: string): Promise<ServiceResult<BiometricDevice>> {
+      return await transaction(db, async () => {
         const challenge = bio(() => challenges.take(input.clientDataJSON, clock().getTime(), actor.id));
         const { publicKey, signCount } = bio(() => verifyRegistration(input, { challenge, host }));
-        if (repo.biometricCredential(db, input.id)) throw new AppError(409, 'Dispositivo già registrato');
+        if (await repo.biometricCredential(db, input.id)) throw new AppError(409, 'Dispositivo già registrato');
         const label = input.label || 'Dispositivo';
-        repo.insertBiometricCredential(db, { id: input.id, userId: actor.id, publicKey, signCount, label, createdAt: nowIso() });
-        repo.audit(db, 'biometric.registered', { label }, nowIso(), actor.id);
+        await repo.insertBiometricCredential(db, { id: input.id, userId: actor.id, publicKey, signCount, label, createdAt: nowIso() });
+        await repo.audit(db, 'biometric.registered', { label }, nowIso(), actor.id);
         return {
           result: { id: input.id, label, createdAt: nowIso() },
           notice: { kind: 'success', title: 'Accesso biometrico attivato', message: `Dal prossimo accesso su ${label} basta Face ID o l'impronta.` },
@@ -761,45 +760,45 @@ export function createServices(db: Db, clock: Clock) {
       });
     },
 
-    biometricDevices(actor: SessionUser): BiometricDevice[] {
-      return repo.biometricCredentials(db, actor.id).map(({ id, label, createdAt, lastUsedAt }) => ({ id, label, createdAt, lastUsedAt }));
+    async biometricDevices(actor: SessionUser): Promise<BiometricDevice[]> {
+      return (await repo.biometricCredentials(db, actor.id)).map(({ id, label, createdAt, lastUsedAt }) => ({ id, label, createdAt, lastUsedAt }));
     },
 
-    removeBiometric(actor: SessionUser): ServiceResult {
-      return transaction(db, () => {
-        repo.deleteBiometricCredentials(db, actor.id);
-        repo.audit(db, 'biometric.removed', {}, nowIso(), actor.id);
+    async removeBiometric(actor: SessionUser): Promise<ServiceResult> {
+      return await transaction(db, async () => {
+        await repo.deleteBiometricCredentials(db, actor.id);
+        await repo.audit(db, 'biometric.removed', {}, nowIso(), actor.id);
         return { notice: { kind: 'info', title: 'Accesso biometrico disattivato', message: 'Accederai di nuovo con nome utente e password.' } };
       });
     },
 
-    biometricLoginOptions(): { challenge: string } {
+    async biometricLoginOptions(): Promise<{ challenge: string }> {
       return { challenge: challenges.issue(clock().getTime()) };
     },
 
     /** Verifica la firma della passkey: restituisce l'utente a cui aprire la sessione */
-    loginBiometric(input: BiometricLoginInput, host: string): UserRecord {
-      return transaction(db, () => {
+    async loginBiometric(input: BiometricLoginInput, host: string): Promise<UserRecord> {
+      return await transaction(db, async () => {
         const challenge = bio(() => challenges.take(input.clientDataJSON, clock().getTime()), 401);
-        const cred = repo.biometricCredential(db, input.id);
+        const cred = await repo.biometricCredential(db, input.id);
         if (!cred) throw new AppError(401, 'Dispositivo non riconosciuto', 'Accedi con la password e riattiva Face ID / impronta.');
-        const user = repo.user(db, cred.userId);
+        const user = await repo.user(db, cred.userId);
         if (!user || !user.active) throw new AppError(401, 'Account non attivo');
         const { signCount } = bio(() => verifyAssertion(input, cred.publicKey, cred.signCount, { challenge, host }), 401);
-        repo.touchBiometricCredential(db, cred.id, signCount, nowIso());
-        repo.audit(db, 'auth.login', { username: user.username, via: 'biometric' }, nowIso(), user.id);
+        await repo.touchBiometricCredential(db, cred.id, signCount, nowIso());
+        await repo.audit(db, 'auth.login', { username: user.username, via: 'biometric' }, nowIso(), user.id);
         return user;
       });
     },
 
-    changeOwnPassword(actor: SessionUser, input: ChangePasswordInput): ServiceResult {
-      return transaction(db, () => {
-        const user = repo.user(db, actor.id);
+    async changeOwnPassword(actor: SessionUser, input: ChangePasswordInput): Promise<ServiceResult> {
+      return await transaction(db, async () => {
+        const user = await repo.user(db, actor.id);
         if (!user || !verifyPassword(input.currentPassword, user.passwordHash))
           throw new AppError(400, 'Password attuale errata');
         if (input.currentPassword === input.newPassword) throw new AppError(400, 'La nuova password deve essere diversa da quella attuale');
-        repo.setUserPassword(db, user.id, hashPassword(input.newPassword));
-        repo.audit(db, 'user.password_changed', { id: user.id }, nowIso(), actor.id);
+        await repo.setUserPassword(db, user.id, hashPassword(input.newPassword));
+        await repo.audit(db, 'user.password_changed', { id: user.id }, nowIso(), actor.id);
         return { notice: { kind: 'success', title: 'Password aggiornata' } };
       });
     },

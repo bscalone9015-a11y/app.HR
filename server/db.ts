@@ -1,6 +1,9 @@
 // ---------------------------------------------------------------------------
-// Persistenza SQLite (modulo nativo node:sqlite, nessuna dipendenza da compilare).
-// Schema versionato con PRAGMA user_version; tutte le query sono parametrizzate.
+// Persistenza: un'unica interfaccia asincrona (Db) con due motori.
+// - SQLite (modulo nativo node:sqlite; nella demo sql.js): test, demo e installazioni su file.
+//   Schema versionato con PRAGMA user_version (MIGRATIONS).
+// - PostgreSQL (Supabase): server di produzione, vedi server/pg.ts. Schema in PG_MIGRATIONS.
+// Tutte le query sono parametrizzate e scritte in SQL valido per entrambi i motori.
 // ---------------------------------------------------------------------------
 import { mkdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -28,13 +31,29 @@ import type { Role } from '../src/domain/permissions';
 // Caricato con require: Vite/Vitest riscrivono `node:sqlite` in `sqlite` e non lo risolvono
 const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
 
-export type Db = DatabaseSyncType;
+type Row = Record<string, unknown>;
+
+/** Connessione al database, uguale per SQLite e PostgreSQL. I parametri si scrivono con `?`. */
+export interface Db {
+  readonly dialect: 'sqlite' | 'postgres';
+  all<T = Row>(sql: string, ...params: unknown[]): Promise<T[]>;
+  get<T = Row>(sql: string, ...params: unknown[]): Promise<T | undefined>;
+  /** Esegue un comando e restituisce le righe modificate */
+  run(sql: string, ...params: unknown[]): Promise<number>;
+  /** Uno o più comandi senza parametri */
+  exec(sql: string): Promise<void>;
+  /**
+   * Esegue fn in una transazione: commit se ok, rollback su eccezione. Le transazioni sono una alla volta
+   * (come in SQLite) e una transazione dentro un'altra ne fa parte.
+   */
+  transaction<T>(fn: () => Promise<T>): Promise<T>;
+  close(): Promise<void>;
+}
 
 export interface AppData extends SeedData {
   overtimeDecisions: Record<string, OvertimeDecision>;
   scans: ScanEvent[];
 }
-
 export const MIGRATIONS: string[] = [
   // v1 — schema iniziale
   `
@@ -272,6 +291,186 @@ export const MIGRATIONS: string[] = [
   `,
 ];
 
+/**
+ * Schema PostgreSQL (Supabase), applicato da server/pg.ts e registrato nella tabella schema_migrations.
+ * v1 equivale allo schema SQLite dopo le MIGRATIONS v1–v12. Le tabelle stanno nello schema public con
+ * Row Level Security attiva e nessuna policy: l'API pubblica di Supabase non le legge né le scrive,
+ * solo il server (proprietario delle tabelle) vi accede.
+ * Ogni modifica futura è una nuova voce: le voci già applicate non si cambiano.
+ */
+export const PG_MIGRATIONS: string[] = [
+  // v1 — schema completo (equivalente a SQLite v12)
+  `
+  CREATE TABLE departments (
+    id         TEXT PRIMARY KEY,
+    lead       TEXT NOT NULL,
+    roles      TEXT NOT NULL DEFAULT '[]',
+    stations   TEXT NOT NULL DEFAULT '[]',
+    sort_order INTEGER NOT NULL
+  );
+  CREATE TABLE employees (
+    id                  TEXT PRIMARY KEY,
+    code                TEXT NOT NULL UNIQUE,
+    name                TEXT NOT NULL,
+    department          TEXT NOT NULL REFERENCES departments(id),
+    role                TEXT NOT NULL,
+    station             TEXT NOT NULL,
+    certs               TEXT NOT NULL DEFAULT '[]',
+    status              TEXT NOT NULL CHECK (status IN ('In Servizio','In Turno','Assente / Permesso','Malattia')),
+    monthly_hours       DOUBLE PRECISION NOT NULL DEFAULT 168 CHECK (monthly_hours >= 0),
+    sickness_hours      DOUBLE PRECISION NOT NULL DEFAULT 0 CHECK (sickness_hours >= 0),
+    other_absence_hours DOUBLE PRECISION NOT NULL DEFAULT 0 CHECK (other_absence_hours >= 0),
+    overtime_hours      DOUBLE PRECISION NOT NULL DEFAULT 0 CHECK (overtime_hours >= 0),
+    vacation_hours      DOUBLE PRECISION NOT NULL DEFAULT 0,
+    rol_hours           DOUBLE PRECISION NOT NULL DEFAULT 0,
+    law104_hours        DOUBLE PRECISION NOT NULL DEFAULT 0,
+    sort_order          INTEGER NOT NULL DEFAULT 0,
+    phone               TEXT,
+    email               TEXT,
+    onboarded_at        TEXT,
+    indirect            INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE INDEX idx_employees_department ON employees(department);
+  CREATE TABLE leave_requests (
+    seq           BIGINT GENERATED ALWAYS AS IDENTITY,
+    id            TEXT PRIMARY KEY,
+    employee_id   TEXT NOT NULL REFERENCES employees(id),
+    department    TEXT NOT NULL REFERENCES departments(id),
+    type          TEXT NOT NULL,
+    start_date    TEXT NOT NULL,
+    end_date      TEXT NOT NULL CHECK (end_date >= start_date),
+    notes         TEXT NOT NULL DEFAULT '',
+    status        TEXT NOT NULL CHECK (status IN ('In attesa','Approvato','Rifiutato','Rifiutato (Auto 10%)','Rifiutato (Auto preavviso)')),
+    created_at    TEXT NOT NULL,
+    decided_at    TEXT,
+    reason        TEXT,
+    hours         DOUBLE PRECISION NOT NULL DEFAULT 0,
+    partial_mode  TEXT,
+    partial_hours DOUBLE PRECISION,
+    partial_time  TEXT
+  );
+  CREATE INDEX idx_requests_department ON leave_requests(department, status);
+  CREATE INDEX idx_requests_employee ON leave_requests(employee_id);
+  CREATE INDEX idx_requests_dates ON leave_requests(start_date, end_date);
+  CREATE TABLE justifications (
+    seq         BIGINT GENERATED ALWAYS AS IDENTITY,
+    id          TEXT PRIMARY KEY,
+    employee_id TEXT NOT NULL REFERENCES employees(id),
+    department  TEXT NOT NULL REFERENCES departments(id),
+    date        TEXT NOT NULL,
+    anomaly     TEXT NOT NULL,
+    reason      TEXT NOT NULL,
+    actual_time TEXT NOT NULL,
+    notes       TEXT NOT NULL DEFAULT '',
+    status      TEXT NOT NULL CHECK (status IN ('In attesa','Approvato','Rifiutato')),
+    created_at  TEXT NOT NULL,
+    decided_at  TEXT
+  );
+  CREATE TABLE attendance (
+    employee_id   TEXT NOT NULL REFERENCES employees(id),
+    date          TEXT NOT NULL,
+    turnstile_in  TEXT,
+    turnstile_out TEXT,
+    totem_in      TEXT,
+    totem_station TEXT,
+    justified     INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (employee_id, date)
+  );
+  CREATE TABLE shifts (
+    employee_id TEXT NOT NULL REFERENCES employees(id),
+    day         TEXT NOT NULL CHECK (day IN ('Lun','Mar','Mer','Gio','Ven','Sab','Dom')),
+    code        TEXT NOT NULL CHECK (code IN ('M','P','N','G','R','F')),
+    PRIMARY KEY (employee_id, day)
+  );
+  CREATE TABLE overtime_decisions (
+    key        TEXT PRIMARY KEY,
+    status     TEXT NOT NULL CHECK (status IN ('In attesa','Approvato','Rifiutato')),
+    hours      DOUBLE PRECISION NOT NULL DEFAULT 0,
+    decided_at TEXT NOT NULL
+  );
+  CREATE TABLE scans (
+    seq         BIGINT GENERATED ALWAYS AS IDENTITY,
+    id          TEXT PRIMARY KEY,
+    employee_id TEXT NOT NULL REFERENCES employees(id),
+    target      TEXT NOT NULL CHECK (target IN ('TORNELLO','TOTEM')),
+    station     TEXT NOT NULL,
+    at          TEXT NOT NULL,
+    token       TEXT NOT NULL
+  );
+  CREATE INDEX idx_scans_at ON scans(at DESC);
+  CREATE TABLE audit_log (
+    id      BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    at      TEXT NOT NULL,
+    action  TEXT NOT NULL,
+    detail  TEXT NOT NULL DEFAULT '{}',
+    user_id TEXT
+  );
+  CREATE TABLE users (
+    id            TEXT PRIMARY KEY,
+    username      TEXT NOT NULL,
+    display_name  TEXT NOT NULL,
+    password_hash TEXT NOT NULL,
+    role          TEXT NOT NULL CHECK (role IN ('DIPENDENTE','CAPOREPARTO','CAPOTURNO','HR')),
+    employee_id   TEXT REFERENCES employees(id) ON DELETE SET NULL,
+    department    TEXT REFERENCES departments(id),
+    active        INTEGER NOT NULL DEFAULT 1,
+    created_at    TEXT NOT NULL,
+    phone         TEXT,
+    email         TEXT,
+    onboarded_at  TEXT,
+    CHECK (role <> 'DIPENDENTE' OR employee_id IS NOT NULL),
+    CHECK (role NOT IN ('CAPOREPARTO','CAPOTURNO') OR department IS NOT NULL)
+  );
+  -- nome utente unico senza distinzione tra maiuscole e minuscole (come COLLATE NOCASE in SQLite)
+  CREATE UNIQUE INDEX idx_users_username ON users (lower(username));
+  CREATE UNIQUE INDEX idx_users_employee ON users(employee_id) WHERE employee_id IS NOT NULL;
+  CREATE TABLE sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+  );
+  CREATE INDEX idx_sessions_user ON sessions(user_id);
+  CREATE TABLE notifications (
+    seq         BIGINT GENERATED ALWAYS AS IDENTITY,
+    id          TEXT PRIMARY KEY,
+    employee_id TEXT NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+    kind        TEXT NOT NULL CHECK (kind IN ('rifiuto','turno')),
+    title       TEXT NOT NULL,
+    message     TEXT NOT NULL DEFAULT '',
+    created_at  TEXT NOT NULL,
+    read_at     TEXT,
+    dedupe_key  TEXT UNIQUE
+  );
+  CREATE INDEX idx_notifications_employee ON notifications(employee_id, created_at DESC);
+  CREATE TABLE biometric_credentials (
+    id           TEXT PRIMARY KEY,
+    user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    public_key   TEXT NOT NULL,
+    sign_count   INTEGER NOT NULL DEFAULT 0,
+    label        TEXT NOT NULL DEFAULT '',
+    created_at   TEXT NOT NULL,
+    last_used_at TEXT
+  );
+  CREATE INDEX idx_biometric_user ON biometric_credentials(user_id);
+  CREATE TABLE simulated_attendance (key TEXT PRIMARY KEY);
+  ALTER TABLE departments ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE employees ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE leave_requests ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE justifications ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE attendance ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE shifts ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE overtime_decisions ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE scans ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE audit_log ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE users ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE sessions ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE notifications ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE biometric_credentials ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE simulated_attendance ENABLE ROW LEVEL SECURITY;
+  `,
+];
+
 export interface BiometricCredential {
   id: string;
   userId: string;
@@ -299,42 +498,81 @@ export interface UserRecord {
   onboardedAt?: string;
 }
 
-export function openDatabase(path: string): Db {
-  if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
-  const db = new DatabaseSync(path);
-  db.exec('PRAGMA foreign_keys = ON;');
-  if (path !== ':memory:') db.exec('PRAGMA journal_mode = WAL;');
-  migrate(db);
-  return db;
+/** Database SQLite: la connessione nativa resta raggiungibile (es. salvataggio della demo nel browser) */
+export interface SqliteDb extends Db {
+  readonly dialect: 'sqlite';
+  readonly raw: DatabaseSyncType;
 }
 
-function migrate(db: Db): void {
-  const row = db.prepare('PRAGMA user_version').get() as { user_version: number };
+const sqliteArgs = (params: unknown[]) => params.map((p) => (p === undefined ? null : typeof p === 'boolean' ? (p ? 1 : 0) : p)) as never[];
+
+/** SQLite è sincrono e ha una sola connessione: ogni chiamata gira subito, le transazioni non si sovrappongono */
+class SqliteDatabase implements SqliteDb {
+  readonly dialect = 'sqlite' as const;
+  private depth = 0;
+  constructor(readonly raw: DatabaseSyncType) {}
+  async all<T = Row>(sql: string, ...params: unknown[]) {
+    return this.raw.prepare(sql).all(...sqliteArgs(params)) as T[];
+  }
+  async get<T = Row>(sql: string, ...params: unknown[]) {
+    return this.raw.prepare(sql).get(...sqliteArgs(params)) as T | undefined;
+  }
+  async run(sql: string, ...params: unknown[]) {
+    return Number(this.raw.prepare(sql).run(...sqliteArgs(params)).changes);
+  }
+  async exec(sql: string) {
+    this.raw.exec(sql);
+  }
+  async transaction<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.depth > 0) return fn();
+    this.raw.exec('BEGIN IMMEDIATE');
+    this.depth++;
+    try {
+      const out = await fn();
+      this.raw.exec('COMMIT');
+      return out;
+    } catch (err) {
+      this.raw.exec('ROLLBACK');
+      throw err;
+    } finally {
+      this.depth--;
+    }
+  }
+  async close() {
+    this.raw.close();
+  }
+}
+
+export function openDatabase(path: string): SqliteDb {
+  if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
+  const raw = new DatabaseSync(path);
+  raw.exec('PRAGMA foreign_keys = ON;');
+  if (path !== ':memory:') raw.exec('PRAGMA journal_mode = WAL;');
+  migrate(raw);
+  return new SqliteDatabase(raw);
+}
+
+function migrate(raw: DatabaseSyncType): void {
+  const row = raw.prepare('PRAGMA user_version').get() as { user_version: number };
   for (let v = row.user_version; v < MIGRATIONS.length; v++) {
-    transaction(db, () => {
-      db.exec(MIGRATIONS[v] as string);
-      db.exec(`PRAGMA user_version = ${v + 1}`);
-    });
+    raw.exec('BEGIN IMMEDIATE');
+    try {
+      raw.exec(MIGRATIONS[v] as string);
+      raw.exec(`PRAGMA user_version = ${v + 1}`);
+      raw.exec('COMMIT');
+    } catch (err) {
+      raw.exec('ROLLBACK');
+      throw err;
+    }
   }
 }
 
 /** Esegue fn in una transazione: commit se ok, rollback su eccezione */
-export function transaction<T>(db: Db, fn: () => T): T {
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    const out = fn();
-    db.exec('COMMIT');
-    return out;
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
-  }
-}
+export const transaction = <T>(db: Db, fn: () => Promise<T>): Promise<T> => db.transaction(fn);
 
 // ---------------------------------------------------------------------------
 // Lettura
 // ---------------------------------------------------------------------------
-type Row = Record<string, unknown>;
 const str = (v: unknown) => (v == null ? undefined : String(v));
 const num = (v: unknown) => Number(v ?? 0);
 const json = <T>(v: unknown, fallback: T): T => {
@@ -344,6 +582,9 @@ const json = <T>(v: unknown, fallback: T): T => {
     return fallback;
   }
 };
+/** Ordine di inserimento: rowid in SQLite, colonna seq in PostgreSQL */
+const seq = (db: Db) => (db.dialect === 'postgres' ? 'seq' : 'rowid');
+const count = async (db: Db, sql: string) => Number((await db.get<{ n: unknown }>(sql))?.n ?? 0);
 
 const toDepartment = (r: Row): Department => ({
   id: r.id as DepartmentId,
@@ -412,58 +653,47 @@ const toAttendance = (r: Row): AttendanceRecord => ({
   justified: r.justified ? true : undefined,
 });
 
+const one = async <T>(p: Promise<Row | undefined>, map: (r: Row) => T): Promise<T | undefined> => {
+  const r = await p;
+  return r ? map(r) : undefined;
+};
+
 export const repo = {
-  departments: (db: Db) => (db.prepare('SELECT * FROM departments ORDER BY sort_order').all() as Row[]).map(toDepartment),
-  department: (db: Db, id: string) => {
-    const r = db.prepare('SELECT * FROM departments WHERE id = ?').get(id) as Row | undefined;
-    return r ? toDepartment(r) : undefined;
-  },
-  employees: (db: Db) => (db.prepare('SELECT * FROM employees ORDER BY sort_order, code').all() as Row[]).map(toEmployee),
-  employee: (db: Db, id: string) => {
-    const r = db.prepare('SELECT * FROM employees WHERE id = ?').get(id) as Row | undefined;
-    return r ? toEmployee(r) : undefined;
-  },
-  requests: (db: Db) => (db.prepare('SELECT * FROM leave_requests ORDER BY created_at DESC, rowid DESC').all() as Row[]).map(toRequest),
-  request: (db: Db, id: string) => {
-    const r = db.prepare('SELECT * FROM leave_requests WHERE id = ?').get(id) as Row | undefined;
-    return r ? toRequest(r) : undefined;
-  },
-  justifications: (db: Db) => (db.prepare('SELECT * FROM justifications ORDER BY created_at DESC, rowid DESC').all() as Row[]).map(toJustification),
-  justification: (db: Db, id: string) => {
-    const r = db.prepare('SELECT * FROM justifications WHERE id = ?').get(id) as Row | undefined;
-    return r ? toJustification(r) : undefined;
-  },
-  attendance: (db: Db): Record<string, AttendanceRecord> => {
+  departments: async (db: Db) => (await db.all('SELECT * FROM departments ORDER BY sort_order')).map(toDepartment),
+  department: (db: Db, id: string) => one(db.get('SELECT * FROM departments WHERE id = ?', id), toDepartment),
+  employees: async (db: Db) => (await db.all('SELECT * FROM employees ORDER BY sort_order, code')).map(toEmployee),
+  employee: (db: Db, id: string) => one(db.get('SELECT * FROM employees WHERE id = ?', id), toEmployee),
+  requests: async (db: Db) => (await db.all(`SELECT * FROM leave_requests ORDER BY created_at DESC, ${seq(db)} DESC`)).map(toRequest),
+  request: (db: Db, id: string) => one(db.get('SELECT * FROM leave_requests WHERE id = ?', id), toRequest),
+  justifications: async (db: Db) => (await db.all(`SELECT * FROM justifications ORDER BY created_at DESC, ${seq(db)} DESC`)).map(toJustification),
+  justification: (db: Db, id: string) => one(db.get('SELECT * FROM justifications WHERE id = ?', id), toJustification),
+  attendance: async (db: Db): Promise<Record<string, AttendanceRecord>> => {
     const out: Record<string, AttendanceRecord> = {};
-    for (const r of db.prepare('SELECT * FROM attendance').all() as Row[]) {
+    for (const r of await db.all('SELECT * FROM attendance')) {
       const a = toAttendance(r);
       out[`${a.employeeId}|${a.date}`] = a;
     }
     return out;
   },
-  attendanceRecord: (db: Db, employeeId: string, date: string) => {
-    const r = db.prepare('SELECT * FROM attendance WHERE employee_id = ? AND date = ?').get(employeeId, date) as Row | undefined;
-    return r ? toAttendance(r) : undefined;
-  },
-  shifts: (db: Db): Record<string, WeekPlan> => {
+  attendanceRecord: (db: Db, employeeId: string, date: string) =>
+    one(db.get('SELECT * FROM attendance WHERE employee_id = ? AND date = ?', employeeId, date), toAttendance),
+  shifts: async (db: Db): Promise<Record<string, WeekPlan>> => {
     const out: Record<string, WeekPlan> = {};
-    for (const r of db.prepare('SELECT * FROM shifts').all() as Row[]) {
+    for (const r of await db.all('SELECT * FROM shifts')) {
       const id = String(r.employee_id);
       (out[id] ??= {})[r.day as WeekDay] = r.code as ShiftCode;
     }
     return out;
   },
-  overtimeDecisions: (db: Db): Record<string, OvertimeDecision> => {
+  overtimeDecisions: async (db: Db): Promise<Record<string, OvertimeDecision>> => {
     const out: Record<string, OvertimeDecision> = {};
-    for (const r of db.prepare('SELECT key, status FROM overtime_decisions').all() as Row[]) out[String(r.key)] = r.status as OvertimeDecision;
+    for (const r of await db.all('SELECT key, status FROM overtime_decisions')) out[String(r.key)] = r.status as OvertimeDecision;
     return out;
   },
-  overtimeDecisionHours: (db: Db, key: string) => {
-    const r = db.prepare('SELECT status, hours FROM overtime_decisions WHERE key = ?').get(key) as Row | undefined;
-    return r ? { status: r.status as OvertimeDecision, hours: num(r.hours) } : undefined;
-  },
-  scans: (db: Db, limit = 50): ScanEvent[] =>
-    (db.prepare('SELECT * FROM scans ORDER BY at DESC, rowid DESC LIMIT ?').all(limit) as Row[]).map((r) => ({
+  overtimeDecisionHours: (db: Db, key: string) =>
+    one(db.get('SELECT status, hours FROM overtime_decisions WHERE key = ?', key), (r) => ({ status: r.status as OvertimeDecision, hours: num(r.hours) })),
+  scans: async (db: Db, limit = 50): Promise<ScanEvent[]> =>
+    (await db.all(`SELECT * FROM scans ORDER BY at DESC, ${seq(db)} DESC LIMIT ?`, limit)).map((r) => ({
       id: String(r.id),
       employeeId: String(r.employee_id),
       target: r.target as ScanEvent['target'],
@@ -476,85 +706,74 @@ export const repo = {
   // Scrittura
   // -------------------------------------------------------------------------
   insertDepartment: (db: Db, d: Department, order: number) =>
-    db
-      .prepare('INSERT INTO departments (id, lead, roles, stations, sort_order) VALUES (?, ?, ?, ?, ?)')
-      .run(d.id, d.lead, JSON.stringify(d.roles), JSON.stringify(d.stations), order),
+    db.run('INSERT INTO departments (id, lead, roles, stations, sort_order) VALUES (?, ?, ?, ?, ?)', d.id, d.lead, JSON.stringify(d.roles), JSON.stringify(d.stations), order),
 
   upsertEmployee: (db: Db, e: Employee, order?: number) =>
-    db
-      .prepare(
-        `INSERT INTO employees (id, code, name, department, role, station, certs, status, monthly_hours, sickness_hours,
-           other_absence_hours, overtime_hours, vacation_hours, rol_hours, law104_hours, phone, email, onboarded_at, indirect, sort_order)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM employees)))
-         ON CONFLICT(id) DO UPDATE SET code = excluded.code, name = excluded.name, department = excluded.department,
-           role = excluded.role, station = excluded.station, certs = excluded.certs, status = excluded.status,
-           monthly_hours = excluded.monthly_hours, sickness_hours = excluded.sickness_hours,
-           other_absence_hours = excluded.other_absence_hours, overtime_hours = excluded.overtime_hours,
-           vacation_hours = excluded.vacation_hours, rol_hours = excluded.rol_hours, law104_hours = excluded.law104_hours,
-           phone = excluded.phone, email = excluded.email, onboarded_at = excluded.onboarded_at, indirect = excluded.indirect`,
-      )
-      .run(
-        e.id, e.code, e.name, e.department, e.role, e.station, JSON.stringify(e.certs), e.status, e.monthlyHours,
-        e.sicknessHours, e.otherAbsenceHours, e.overtimeHours, e.balances.vacationHours, e.balances.rolHours,
-        e.balances.law104Hours, e.phone ?? null, e.email ?? null, e.onboardedAt ?? null, e.indirect ? 1 : 0, order ?? null,
-      ),
+    db.run(
+      `INSERT INTO employees (id, code, name, department, role, station, certs, status, monthly_hours, sickness_hours,
+         other_absence_hours, overtime_hours, vacation_hours, rol_hours, law104_hours, phone, email, onboarded_at, indirect, sort_order)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM employees)))
+       ON CONFLICT(id) DO UPDATE SET code = excluded.code, name = excluded.name, department = excluded.department,
+         role = excluded.role, station = excluded.station, certs = excluded.certs, status = excluded.status,
+         monthly_hours = excluded.monthly_hours, sickness_hours = excluded.sickness_hours,
+         other_absence_hours = excluded.other_absence_hours, overtime_hours = excluded.overtime_hours,
+         vacation_hours = excluded.vacation_hours, rol_hours = excluded.rol_hours, law104_hours = excluded.law104_hours,
+         phone = excluded.phone, email = excluded.email, onboarded_at = excluded.onboarded_at, indirect = excluded.indirect`,
+      e.id, e.code, e.name, e.department, e.role, e.station, JSON.stringify(e.certs), e.status, e.monthlyHours,
+      e.sicknessHours, e.otherAbsenceHours, e.overtimeHours, e.balances.vacationHours, e.balances.rolHours,
+      e.balances.law104Hours, e.phone ?? null, e.email ?? null, e.onboardedAt ?? null, e.indirect ? 1 : 0, order ?? null,
+    ),
 
   insertRequest: (db: Db, r: LeaveRequest) =>
-    db
-      .prepare(
-        `INSERT INTO leave_requests (id, employee_id, department, type, start_date, end_date, notes, status, created_at, decided_at, reason, hours, partial_mode, partial_hours, partial_time)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(r.id, r.employeeId, r.department, r.type, r.startDate, r.endDate, r.notes, r.status, r.createdAt, r.decidedAt ?? null, r.reason ?? null, r.hours,
-        r.partial?.mode ?? null, r.partial?.hours ?? null, r.partial?.time ?? null),
+    db.run(
+      `INSERT INTO leave_requests (id, employee_id, department, type, start_date, end_date, notes, status, created_at, decided_at, reason, hours, partial_mode, partial_hours, partial_time)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      r.id, r.employeeId, r.department, r.type, r.startDate, r.endDate, r.notes, r.status, r.createdAt, r.decidedAt ?? null, r.reason ?? null, r.hours,
+      r.partial?.mode ?? null, r.partial?.hours ?? null, r.partial?.time ?? null,
+    ),
   decideRequest: (db: Db, id: string, status: LeaveRequest['status'], decidedAt: string, hours: number, reason?: string) =>
-    db.prepare('UPDATE leave_requests SET status = ?, decided_at = ?, hours = ?, reason = COALESCE(?, reason) WHERE id = ?').run(status, decidedAt, hours, reason ?? null, id),
+    db.run('UPDATE leave_requests SET status = ?, decided_at = ?, hours = ?, reason = COALESCE(?, reason) WHERE id = ?', status, decidedAt, hours, reason ?? null, id),
   moveEmployeeRequests: (db: Db, employeeId: string, department: string) =>
-    db.prepare('UPDATE leave_requests SET department = ? WHERE employee_id = ?').run(department, employeeId),
+    db.run('UPDATE leave_requests SET department = ? WHERE employee_id = ?', department, employeeId),
 
   insertJustification: (db: Db, j: Justification) =>
-    db
-      .prepare(
-        `INSERT INTO justifications (id, employee_id, department, date, anomaly, reason, actual_time, notes, status, created_at, decided_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(j.id, j.employeeId, j.department, j.date, j.anomaly, j.reason, j.actualTime, j.notes, j.status, j.createdAt, j.decidedAt ?? null),
+    db.run(
+      `INSERT INTO justifications (id, employee_id, department, date, anomaly, reason, actual_time, notes, status, created_at, decided_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      j.id, j.employeeId, j.department, j.date, j.anomaly, j.reason, j.actualTime, j.notes, j.status, j.createdAt, j.decidedAt ?? null,
+    ),
   decideJustification: (db: Db, id: string, status: Justification['status'], decidedAt: string) =>
-    db.prepare('UPDATE justifications SET status = ?, decided_at = ? WHERE id = ?').run(status, decidedAt, id),
+    db.run('UPDATE justifications SET status = ?, decided_at = ? WHERE id = ?', status, decidedAt, id),
   moveEmployeeJustifications: (db: Db, employeeId: string, department: string) =>
-    db.prepare('UPDATE justifications SET department = ? WHERE employee_id = ?').run(department, employeeId),
+    db.run('UPDATE justifications SET department = ? WHERE employee_id = ?', department, employeeId),
 
   upsertAttendance: (db: Db, a: AttendanceRecord) =>
-    db
-      .prepare(
-        `INSERT INTO attendance (employee_id, date, turnstile_in, turnstile_out, totem_in, totem_station, justified)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(employee_id, date) DO UPDATE SET turnstile_in = excluded.turnstile_in, turnstile_out = excluded.turnstile_out,
-           totem_in = excluded.totem_in, totem_station = excluded.totem_station, justified = excluded.justified`,
-      )
-      .run(a.employeeId, a.date, a.turnstileIn ?? null, a.turnstileOut ?? null, a.totemIn ?? null, a.totemStation ?? null, a.justified ? 1 : 0),
+    db.run(
+      `INSERT INTO attendance (employee_id, date, turnstile_in, turnstile_out, totem_in, totem_station, justified)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(employee_id, date) DO UPDATE SET turnstile_in = excluded.turnstile_in, turnstile_out = excluded.turnstile_out,
+         totem_in = excluded.totem_in, totem_station = excluded.totem_station, justified = excluded.justified`,
+      a.employeeId, a.date, a.turnstileIn ?? null, a.turnstileOut ?? null, a.totemIn ?? null, a.totemStation ?? null, a.justified ? 1 : 0,
+    ),
 
   setShift: (db: Db, employeeId: string, day: WeekDay, code: ShiftCode) =>
-    db
-      .prepare('INSERT INTO shifts (employee_id, day, code) VALUES (?, ?, ?) ON CONFLICT(employee_id, day) DO UPDATE SET code = excluded.code')
-      .run(employeeId, day, code),
+    db.run('INSERT INTO shifts (employee_id, day, code) VALUES (?, ?, ?) ON CONFLICT(employee_id, day) DO UPDATE SET code = excluded.code', employeeId, day, code),
 
   setOvertimeDecision: (db: Db, key: string, status: OvertimeDecision, hours: number, at: string) =>
-    db
-      .prepare(
-        `INSERT INTO overtime_decisions (key, status, hours, decided_at) VALUES (?, ?, ?, ?)
-         ON CONFLICT(key) DO UPDATE SET status = excluded.status, hours = excluded.hours, decided_at = excluded.decided_at`,
-      )
-      .run(key, status, hours, at),
+    db.run(
+      `INSERT INTO overtime_decisions (key, status, hours, decided_at) VALUES (?, ?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET status = excluded.status, hours = excluded.hours, decided_at = excluded.decided_at`,
+      key, status, hours, at,
+    ),
 
   insertScan: (db: Db, s: ScanEvent) =>
-    db.prepare('INSERT INTO scans (id, employee_id, target, station, at, token) VALUES (?, ?, ?, ?, ?, ?)').run(s.id, s.employeeId, s.target, s.station, s.at, s.token),
+    db.run('INSERT INTO scans (id, employee_id, target, station, at, token) VALUES (?, ?, ?, ?, ?, ?)', s.id, s.employeeId, s.target, s.station, s.at, s.token),
 
   // -------------------------------------------------------------------------
   // Notifiche
   // -------------------------------------------------------------------------
-  notificationsFor: (db: Db, employeeId: string, limit = 30): AppNotification[] =>
-    (db.prepare('SELECT * FROM notifications WHERE employee_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?').all(employeeId, limit) as Row[]).map((r) => ({
+  notificationsFor: async (db: Db, employeeId: string, limit = 30): Promise<AppNotification[]> =>
+    (await db.all(`SELECT * FROM notifications WHERE employee_id = ? ORDER BY created_at DESC, ${seq(db)} DESC LIMIT ?`, employeeId, limit)).map((r) => ({
       id: String(r.id),
       employeeId: String(r.employee_id),
       kind: r.kind as NotificationKind,
@@ -564,105 +783,89 @@ export const repo = {
       readAt: r.read_at == null ? undefined : String(r.read_at),
     })),
   /** Inserisce la notifica; con dedupeKey già presente non fa nulla. Restituisce true se inserita */
-  insertNotification: (db: Db, n: AppNotification, dedupeKey?: string): boolean =>
-    Number(
-      db
-        .prepare('INSERT OR IGNORE INTO notifications (id, employee_id, kind, title, message, created_at, dedupe_key) VALUES (?, ?, ?, ?, ?, ?, ?)')
-        .run(n.id, n.employeeId, n.kind, n.title, n.message, n.createdAt, dedupeKey ?? null).changes,
-    ) > 0,
+  insertNotification: async (db: Db, n: AppNotification, dedupeKey?: string): Promise<boolean> =>
+    (await db.run(
+      'INSERT INTO notifications (id, employee_id, kind, title, message, created_at, dedupe_key) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING',
+      n.id, n.employeeId, n.kind, n.title, n.message, n.createdAt, dedupeKey ?? null,
+    )) > 0,
   markNotificationsRead: (db: Db, employeeId: string, at: string) =>
-    db.prepare('UPDATE notifications SET read_at = ? WHERE employee_id = ? AND read_at IS NULL').run(at, employeeId),
+    db.run('UPDATE notifications SET read_at = ? WHERE employee_id = ? AND read_at IS NULL', at, employeeId),
 
   audit: (db: Db, action: string, detail: Record<string, unknown>, at: string, userId?: string) =>
-    db.prepare('INSERT INTO audit_log (at, action, detail, user_id) VALUES (?, ?, ?, ?)').run(at, action, JSON.stringify(detail), userId ?? null),
+    db.run('INSERT INTO audit_log (at, action, detail, user_id) VALUES (?, ?, ?, ?)', at, action, JSON.stringify(detail), userId ?? null),
 
-  isEmpty: (db: Db) => (db.prepare('SELECT COUNT(*) AS n FROM departments').get() as { n: number }).n === 0,
+  isEmpty: async (db: Db) => (await count(db, 'SELECT COUNT(*) AS n FROM departments')) === 0,
 
   wipe: (db: Db) =>
     db.exec(`DELETE FROM notifications; DELETE FROM biometric_credentials; DELETE FROM sessions; DELETE FROM users; DELETE FROM scans; DELETE FROM overtime_decisions; DELETE FROM shifts;
              DELETE FROM attendance; DELETE FROM justifications; DELETE FROM leave_requests; DELETE FROM employees;
              DELETE FROM departments; DELETE FROM simulated_attendance;`),
 
-  simulatedKeys: (db: Db) => new Set((db.prepare('SELECT key FROM simulated_attendance').all() as { key: string }[]).map((r) => r.key)),
-  addSimulatedKey: (db: Db, key: string) => db.prepare('INSERT OR IGNORE INTO simulated_attendance (key) VALUES (?)').run(key),
+  simulatedKeys: async (db: Db) => new Set((await db.all<{ key: string }>('SELECT key FROM simulated_attendance')).map((r) => r.key)),
+  addSimulatedKey: (db: Db, key: string) => db.run('INSERT INTO simulated_attendance (key) VALUES (?) ON CONFLICT DO NOTHING', key),
 
   // -------------------------------------------------------------------------
   // Utenti e sessioni
   // -------------------------------------------------------------------------
-  users: (db: Db) => (db.prepare('SELECT * FROM users ORDER BY role, username').all() as Row[]).map(toUser),
-  user: (db: Db, id: string) => {
-    const r = db.prepare('SELECT * FROM users WHERE id = ?').get(id) as Row | undefined;
-    return r ? toUser(r) : undefined;
-  },
-  userByUsername: (db: Db, username: string) => {
-    const r = db.prepare('SELECT * FROM users WHERE username = ?').get(username) as Row | undefined;
-    return r ? toUser(r) : undefined;
-  },
-  userCount: (db: Db) => (db.prepare('SELECT COUNT(*) AS n FROM users').get() as { n: number }).n,
+  users: async (db: Db) => (await db.all('SELECT * FROM users ORDER BY role, username')).map(toUser),
+  user: (db: Db, id: string) => one(db.get('SELECT * FROM users WHERE id = ?', id), toUser),
+  /** Nome utente senza distinzione tra maiuscole e minuscole */
+  userByUsername: (db: Db, username: string) => one(db.get('SELECT * FROM users WHERE lower(username) = lower(?)', username), toUser),
+  userCount: (db: Db) => count(db, 'SELECT COUNT(*) AS n FROM users'),
   insertUser: (db: Db, u: UserRecord) =>
-    db
-      .prepare(
-        `INSERT INTO users (id, username, display_name, password_hash, role, employee_id, department, active, created_at, phone, email, onboarded_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        u.id, u.username, u.displayName, u.passwordHash, u.role, u.employeeId ?? null, u.department ?? null, u.active ? 1 : 0, u.createdAt,
-        u.phone ?? null, u.email ?? null, u.onboardedAt ?? null,
-      ),
+    db.run(
+      `INSERT INTO users (id, username, display_name, password_hash, role, employee_id, department, active, created_at, phone, email, onboarded_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      u.id, u.username, u.displayName, u.passwordHash, u.role, u.employeeId ?? null, u.department ?? null, u.active ? 1 : 0, u.createdAt,
+      u.phone ?? null, u.email ?? null, u.onboardedAt ?? null,
+    ),
   /** Contatti dell'account; con onboardedAt segna il questionario come compilato */
   setUserContacts: (db: Db, id: string, phone: string | undefined, email: string | undefined, onboardedAt?: string) =>
-    db.prepare('UPDATE users SET phone = ?, email = ?, onboarded_at = COALESCE(?, onboarded_at) WHERE id = ?').run(phone ?? null, email ?? null, onboardedAt ?? null, id),
-  setUserPassword: (db: Db, id: string, hash: string) => db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hash, id),
-  setUserActive: (db: Db, id: string, active: boolean) => db.prepare('UPDATE users SET active = ? WHERE id = ?').run(active ? 1 : 0, id),
+    db.run('UPDATE users SET phone = ?, email = ?, onboarded_at = COALESCE(?, onboarded_at) WHERE id = ?', phone ?? null, email ?? null, onboardedAt ?? null, id),
+  setUserPassword: (db: Db, id: string, hash: string) => db.run('UPDATE users SET password_hash = ? WHERE id = ?', hash, id),
+  setUserActive: (db: Db, id: string, active: boolean) => db.run('UPDATE users SET active = ? WHERE id = ?', active ? 1 : 0, id),
   /** Allinea il reparto di un caporeparto o il nome visualizzato */
   updateUserProfile: (db: Db, id: string, displayName: string, department?: string) =>
-    db.prepare('UPDATE users SET display_name = ?, department = ? WHERE id = ?').run(displayName, department ?? null, id),
+    db.run('UPDATE users SET display_name = ?, department = ? WHERE id = ?', displayName, department ?? null, id),
   /** Nome del caporeparto mostrato sul reparto */
-  setDepartmentLead: (db: Db, id: string, lead: string) => db.prepare('UPDATE departments SET lead = ? WHERE id = ?').run(lead, id),
+  setDepartmentLead: (db: Db, id: string, lead: string) => db.run('UPDATE departments SET lead = ? WHERE id = ?', lead, id),
 
   insertSession: (db: Db, tokenHash: string, userId: string, createdAt: string, expiresAt: string) =>
-    db.prepare('INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)').run(tokenHash, userId, createdAt, expiresAt),
-  sessionUser: (db: Db, tokenHash: string, now: string) => {
-    const r = db
-      .prepare(
+    db.run('INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)', tokenHash, userId, createdAt, expiresAt),
+  sessionUser: (db: Db, tokenHash: string, now: string) =>
+    one(
+      db.get(
         `SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id
          WHERE s.token_hash = ? AND s.expires_at > ? AND u.active = 1`,
-      )
-      .get(tokenHash, now) as Row | undefined;
-    return r ? toUser(r) : undefined;
-  },
+        tokenHash,
+        now,
+      ),
+      toUser,
+    ),
   /** Contatti e nome dell'account (gestione HR) */
   updateUserAccount: (db: Db, u: Pick<UserRecord, 'id' | 'displayName' | 'role' | 'phone' | 'email'> & { department?: string }) =>
-    db
-      .prepare('UPDATE users SET display_name = ?, role = ?, department = ?, phone = ?, email = ? WHERE id = ?')
-      .run(u.displayName, u.role, u.department ?? null, u.phone ?? null, u.email ?? null, u.id),
-  setUserEmployee: (db: Db, id: string, employeeId: string | undefined) => db.prepare('UPDATE users SET employee_id = ? WHERE id = ?').run(employeeId ?? null, id),
-  deleteUser: (db: Db, id: string) => db.prepare('DELETE FROM users WHERE id = ?').run(id),
+    db.run('UPDATE users SET display_name = ?, role = ?, department = ?, phone = ?, email = ? WHERE id = ?', u.displayName, u.role, u.department ?? null, u.phone ?? null, u.email ?? null, u.id),
+  setUserEmployee: (db: Db, id: string, employeeId: string | undefined) => db.run('UPDATE users SET employee_id = ? WHERE id = ?', employeeId ?? null, id),
+  deleteUser: (db: Db, id: string) => db.run('DELETE FROM users WHERE id = ?', id),
   /** Toglie il lavoratore dal listone con tutto il suo storico (dimissioni) */
-  deleteEmployee: (db: Db, id: string) => {
-    for (const t of ['notifications', 'scans', 'shifts', 'attendance', 'justifications', 'leave_requests'])
-      db.prepare(`DELETE FROM ${t} WHERE employee_id = ?`).run(id);
-    db.prepare("DELETE FROM overtime_decisions WHERE key LIKE ? ESCAPE '\\'").run(`${id.replace(/[\\%_]/g, (c) => `\\${c}`)}|%`);
-    db.prepare('DELETE FROM employees WHERE id = ?').run(id);
+  deleteEmployee: async (db: Db, id: string) => {
+    for (const t of ['notifications', 'scans', 'shifts', 'attendance', 'justifications', 'leave_requests']) await db.run(`DELETE FROM ${t} WHERE employee_id = ?`, id);
+    await db.run("DELETE FROM overtime_decisions WHERE key LIKE ? ESCAPE '\\'", `${id.replace(/[\\%_]/g, (c) => `\\${c}`)}|%`);
+    await db.run('DELETE FROM employees WHERE id = ?', id);
   },
 
-  biometricCredentials: (db: Db, userId: string) =>
-    (db.prepare('SELECT * FROM biometric_credentials WHERE user_id = ? ORDER BY created_at').all(userId) as Row[]).map(toCredential),
-  biometricCredential: (db: Db, id: string) => {
-    const r = db.prepare('SELECT * FROM biometric_credentials WHERE id = ?').get(id) as Row | undefined;
-    return r ? toCredential(r) : undefined;
-  },
+  biometricCredentials: async (db: Db, userId: string) =>
+    (await db.all('SELECT * FROM biometric_credentials WHERE user_id = ? ORDER BY created_at', userId)).map(toCredential),
+  biometricCredential: (db: Db, id: string) => one(db.get('SELECT * FROM biometric_credentials WHERE id = ?', id), toCredential),
   insertBiometricCredential: (db: Db, c: BiometricCredential) =>
-    db
-      .prepare('INSERT INTO biometric_credentials (id, user_id, public_key, sign_count, label, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(c.id, c.userId, c.publicKey, c.signCount, c.label, c.createdAt),
+    db.run('INSERT INTO biometric_credentials (id, user_id, public_key, sign_count, label, created_at) VALUES (?, ?, ?, ?, ?, ?)', c.id, c.userId, c.publicKey, c.signCount, c.label, c.createdAt),
   touchBiometricCredential: (db: Db, id: string, signCount: number, at: string) =>
-    db.prepare('UPDATE biometric_credentials SET sign_count = ?, last_used_at = ? WHERE id = ?').run(signCount, at, id),
-  deleteBiometricCredentials: (db: Db, userId: string) => db.prepare('DELETE FROM biometric_credentials WHERE user_id = ?').run(userId),
+    db.run('UPDATE biometric_credentials SET sign_count = ?, last_used_at = ? WHERE id = ?', signCount, at, id),
+  deleteBiometricCredentials: (db: Db, userId: string) => db.run('DELETE FROM biometric_credentials WHERE user_id = ?', userId),
 
-  deleteSession: (db: Db, tokenHash: string) => db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash),
-  deleteUserSessions: (db: Db, userId: string) => db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId),
-  purgeExpiredSessions: (db: Db, now: string) => db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(now),
+  deleteSession: (db: Db, tokenHash: string) => db.run('DELETE FROM sessions WHERE token_hash = ?', tokenHash),
+  deleteUserSessions: (db: Db, userId: string) => db.run('DELETE FROM sessions WHERE user_id = ?', userId),
+  purgeExpiredSessions: (db: Db, now: string) => db.run('DELETE FROM sessions WHERE expires_at <= ?', now),
 };
 
 function toCredential(r: Row): BiometricCredential {
@@ -686,7 +889,7 @@ function toUser(r: Row): UserRecord {
     role: r.role as UserRecord['role'],
     employeeId: str(r.employee_id),
     department: str(r.department) as DepartmentId | undefined,
-    active: Boolean(r.active),
+    active: Boolean(Number(r.active)),
     createdAt: String(r.created_at),
     phone: str(r.phone),
     email: str(r.email),
@@ -695,34 +898,38 @@ function toUser(r: Row): UserRecord {
 }
 
 /** Snapshot completo dello stato (dataset di un singolo stabilimento: poche centinaia di righe) */
-export const loadState = (db: Db): AppData => ({
-  departments: repo.departments(db),
-  employees: repo.employees(db),
-  requests: repo.requests(db),
-  justifications: repo.justifications(db),
-  attendance: repo.attendance(db),
-  shifts: repo.shifts(db),
-  overtimeDecisions: repo.overtimeDecisions(db),
-  scans: repo.scans(db),
-});
+export async function loadState(db: Db): Promise<AppData> {
+  const [departments, employees, requests, justifications, attendance, shifts, overtimeDecisions, scans] = await Promise.all([
+    repo.departments(db),
+    repo.employees(db),
+    repo.requests(db),
+    repo.justifications(db),
+    repo.attendance(db),
+    repo.shifts(db),
+    repo.overtimeDecisions(db),
+    repo.scans(db),
+  ]);
+  return { departments, employees, requests, justifications, attendance, shifts, overtimeDecisions, scans };
+}
 
 /** Popola il database con i dati demo (sostituendo quelli esistenti, account compresi) */
-export function seedDatabase(db: Db, seed: SeedData, opts: { inTransaction?: boolean } = {}): void {
-  const run = (fn: () => void) => (opts.inTransaction ? fn() : transaction(db, fn));
-  run(() => {
-    repo.wipe(db);
-    seed.departments.forEach((d, i) => repo.insertDepartment(db, d, i));
-    seed.employees.forEach((e, i) => repo.upsertEmployee(db, e, i));
+export async function seedDatabase(db: Db, seed: SeedData): Promise<void> {
+  await db.transaction(async () => {
+    await repo.wipe(db);
+    for (const [i, d] of seed.departments.entries()) await repo.insertDepartment(db, d, i);
+    for (const [i, e] of seed.employees.entries()) await repo.upsertEmployee(db, e, i);
     for (const [employeeId, plan] of Object.entries(seed.shifts))
-      for (const [day, code] of Object.entries(plan)) if (code) repo.setShift(db, employeeId, day as WeekDay, code);
-    for (const a of Object.values(seed.attendance)) repo.upsertAttendance(db, a);
+      for (const [day, code] of Object.entries(plan)) if (code) await repo.setShift(db, employeeId, day as WeekDay, code);
+    for (const a of Object.values(seed.attendance)) await repo.upsertAttendance(db, a);
     // le richieste seed sono inserite dalla più vecchia alla più recente
-    [...seed.requests].reverse().forEach((r) => repo.insertRequest(db, r));
-    seed.justifications.forEach((j) => repo.insertJustification(db, j));
+    for (const r of [...seed.requests].reverse()) await repo.insertRequest(db, r);
+    for (const j of seed.justifications) await repo.insertJustification(db, j);
   });
 }
 
 /** Installazione reale: solo l'organigramma dei reparti, senza dati demo */
-export function seedDepartments(db: Db, departments: Department[]): void {
-  transaction(db, () => departments.forEach((d, i) => repo.insertDepartment(db, d, i)));
+export async function seedDepartments(db: Db, departments: Department[]): Promise<void> {
+  await db.transaction(async () => {
+    for (const [i, d] of departments.entries()) await repo.insertDepartment(db, d, i);
+  });
 }

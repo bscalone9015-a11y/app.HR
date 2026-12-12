@@ -1,6 +1,6 @@
 # WorkShift Pro — istruzioni di lavoro
 
-App HR per personale industriale (React + TypeScript + Vite, server Express + SQLite, demo in un unico HTML).
+App HR per personale industriale (React + TypeScript + Vite, server Express + PostgreSQL su Supabase o SQLite, demo in un unico HTML).
 Il proprietario scrive in italiano: rispondi e scrivi i report in italiano.
 
 ## Versioni: procedura obbligatoria a ogni aggiornamento
@@ -28,4 +28,5 @@ Se il proprietario chiede di non unire nel main, fermati dopo il punto 2 e chied
 - Tornare indietro: `npm run ripristina -- vX.Y.Z` (prova in un branch) o `... --main` (nuovo commit + nuova versione).
 - Prima di ogni commit: `npm run typecheck` e `npm test` devono passare; per le modifiche all'interfaccia prova la
   demo (`npm run build:demo`) anche da telefono.
-- Le modifiche al database passano da una nuova migrazione in `MIGRATIONS` (`server/db.ts`), mai cambiando quelle esistenti.
+- Le modifiche al database passano da una nuova migrazione in `MIGRATIONS` (SQLite) e in `PG_MIGRATIONS` (PostgreSQL/Supabase),
+  entrambe in `server/db.ts`, mai cambiando quelle esistenti. Credenziali solo in `.env` (escluso da git).

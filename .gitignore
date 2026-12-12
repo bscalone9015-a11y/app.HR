@@ -4,3 +4,7 @@ dist-server
 data
 *.tsbuildinfo
 dist-demo
+.env
+.env.*
+!.env.example
+*.crt

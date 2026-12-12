@@ -1,44 +1,56 @@
 // Avvio del server WorkShift Pro (API + client in produzione)
+import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { buildSeed, SEED_DEPARTMENTS } from '../src/domain/seed';
 import { toISODate } from '../src/lib/dates';
 import { createApp } from './app';
 import { createInitialAdmin, seedDemoUsers } from './auth';
-import { openDatabase, repo, seedDatabase, seedDepartments } from './db';
+import { openDatabase, repo, seedDatabase, seedDepartments, type Db } from './db';
+import { describeUrl, openPostgres } from './pg';
+
+// Variabili da .env (es. DATABASE_URL di Supabase): quelle già impostate nell'ambiente hanno la precedenza
+if (existsSync('.env')) process.loadEnvFile('.env');
 
 // Orari di timbratura e "oggi" seguono il fuso dello stabilimento
 process.env.TZ = process.env.APP_TIMEZONE || process.env.TZ || 'Europe/Rome';
 
 const port = Number(process.env.PORT || 3001);
-const dbPath = resolve(process.env.DATABASE_PATH || 'data/workshift.db');
 const production = process.env.NODE_ENV === 'production';
 // Modalità demo: dati e account di prova (password condivisa). Disattivata di default in produzione.
 const demo = process.env.DEMO_MODE ? process.env.DEMO_MODE === 'true' : !production;
 
-const db = openDatabase(dbPath);
+/** Supabase (PostgreSQL) con DATABASE_URL, altrimenti il file SQLite locale */
+async function open(): Promise<{ db: Db; label: string }> {
+  const url = process.env.DATABASE_URL?.trim();
+  if (url) return { db: await openPostgres(url), label: describeUrl(url) };
+  const path = resolve(process.env.DATABASE_PATH || 'data/workshift.db');
+  return { db: openDatabase(path), label: path };
+}
+
+const { db, label } = await open();
 const now = new Date();
 
-if (repo.isEmpty(db)) {
+if (await repo.isEmpty(db)) {
   if (demo) {
-    seedDatabase(db, buildSeed(toISODate(now)));
+    await seedDatabase(db, buildSeed(toISODate(now)));
     console.log('[db] database vuoto: caricati i dati demo');
   } else {
-    seedDepartments(db, SEED_DEPARTMENTS);
+    await seedDepartments(db, SEED_DEPARTMENTS);
     console.log('[db] database vuoto: creati i 6 reparti');
   }
 }
 
-if (repo.userCount(db) === 0) {
+if ((await repo.userCount(db)) === 0) {
   const { ADMIN_USERNAME, ADMIN_PASSWORD } = process.env;
   if (ADMIN_USERNAME && ADMIN_PASSWORD) {
     if (ADMIN_PASSWORD.length < 12) {
       console.error('[auth] ADMIN_PASSWORD deve avere almeno 12 caratteri');
       process.exit(1);
     }
-    createInitialAdmin(db, ADMIN_USERNAME.trim().toLowerCase(), ADMIN_PASSWORD, now);
+    await createInitialAdmin(db, ADMIN_USERNAME.trim().toLowerCase(), ADMIN_PASSWORD, now);
     console.log(`[auth] creato l'amministratore HR "${ADMIN_USERNAME}"`);
   } else if (demo) {
-    const accounts = seedDemoUsers(db, now);
+    const accounts = await db.transaction(() => seedDemoUsers(db, now));
     console.log(`[auth] creati ${accounts.length} account demo (password: demo1234) — es. hr.admin, capo.presse, emp-89421`);
   } else {
     console.error('[auth] nessun utente: imposta ADMIN_USERNAME e ADMIN_PASSWORD per creare il primo account HR');
@@ -46,15 +58,14 @@ if (repo.userCount(db) === 0) {
   }
 }
 
-const app = createApp({ db, demo, staticDir: production ? resolve('dist') : undefined, reminderIntervalMs: 30_000, simulate: demo && process.env.SIMULATE_SHIFTS === '1' });
+const app = await createApp({ db, demo, staticDir: production ? resolve('dist') : undefined, reminderIntervalMs: 30_000, simulate: demo && process.env.SIMULATE_SHIFTS === '1' });
 const server = app.listen(port, () => {
-  console.log(`[server] WorkShift Pro su http://localhost:${port} — db: ${dbPath} — TZ ${process.env.TZ}${demo ? ' — MODALITÀ DEMO' : ''}`);
+  console.log(`[server] WorkShift Pro su http://localhost:${port} — db: ${label} — TZ ${process.env.TZ}${demo ? ' — MODALITÀ DEMO' : ''}`);
 });
 
 const shutdown = () => {
   server.close(() => {
-    db.close();
-    process.exit(0);
+    void db.close().finally(() => process.exit(0));
   });
   // le connessioni SSE restano aperte: chiusura forzata dopo 2s
   setTimeout(() => process.exit(0), 2000).unref();

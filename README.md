@@ -4,8 +4,9 @@ Web app (responsive, mobile-first) per la gestione del personale industriale: pe
 doppio controllo presenze QR (tornello + totem macchina), giustificative, straordinari, listone di reparto,
 regola di assenteismo al 10% con rifiuto automatico e cruscotto HR/paghe con export CSV/JSON.
 
-I dati sono in un **database SQLite sul server**: tutti i dispositivi vedono lo stesso stato e le modifiche
-arrivano in tempo reale, ad esempio la richiesta del dipendente sul telefono compare subito sul PC del caporeparto.
+I dati sono in un **database sul server**: PostgreSQL su **Supabase** (con `DATABASE_URL`) oppure un file SQLite locale.
+Tutti i dispositivi vedono lo stesso stato e le modifiche arrivano in tempo reale, ad esempio la richiesta del
+dipendente sul telefono compare subito sul PC del caporeparto.
 
 ## Avvio
 
@@ -116,7 +117,9 @@ l'account HR iniziale, che poi crea gli altri da **Utenti & Accessi**.
 | Variabile | Default | Descrizione |
 |---|---|---|
 | `PORT` | `3001` | Porta del server HTTP |
-| `DATABASE_PATH` | `data/workshift.db` | Percorso del file SQLite (`:memory:` per un DB volatile) |
+| `DATABASE_URL` | — | Stringa di connessione PostgreSQL di Supabase: se presente il server usa Supabase al posto di SQLite |
+| `DATABASE_CA_CERT` | — | Certificato SSL di Supabase: verifica anche l'identità del server (consigliato) |
+| `DATABASE_PATH` | `data/workshift.db` | Percorso del file SQLite, usato senza `DATABASE_URL` (`:memory:` per un DB volatile) |
 | `APP_TIMEZONE` | `Europe/Rome` | Fuso per orari di timbratura e "oggi" |
 | `DEMO_MODE` | `true` in sviluppo, `false` in produzione | Dati e account demo, reset demo |
 | `SIMULATE_SHIFTS` | — | `1` (solo in demo): il simulatore genera le timbrature del reparto turno per turno, come fa la demo nel browser |
@@ -315,8 +318,21 @@ richiedono la sessione.
   con Web Push (service worker + chiavi VAPID), non ancora inclusa.
 
 - Un caporeparto o capoturno gestisce un solo reparto; il limitatore dei login è in memoria (si azzera al riavvio).
-- SQLite è adatto a un singolo stabilimento con un solo processo server; per più istanze conviene PostgreSQL.
-  Il livello `server/db.ts` è l'unico da sostituire.
+- SQLite è adatto a un singolo stabilimento con un solo processo server; per più istanze si usa PostgreSQL (Supabase).
+
+### Database Supabase (PostgreSQL)
+
+1. Copia `.env.example` in `.env` e incolla in `DATABASE_URL` la stringa di Supabase
+   (Project Settings → Database → Connection string → URI, "Session pooler") con la password del database.
+   Il file `.env` è escluso da git: le credenziali non finiscono su GitHub.
+2. `npm run db:verifica` controlla la connessione, crea le tabelle se mancano e mostra le righe per tabella.
+3. `npm run dev` (o `npm start`): al primo avvio il server crea lo schema e, se il database è vuoto, i dati iniziali.
+
+Lo schema PostgreSQL è in `PG_MIGRATIONS` (`server/db.ts`), registrato nella tabella `schema_migrations`;
+ogni modifica allo schema è una nuova migrazione sia in `MIGRATIONS` (SQLite) sia in `PG_MIGRATIONS`
+(il test `server/schema.test.ts` verifica che i due schemi coincidano). Le tabelle hanno la Row Level Security
+attiva senza policy: l'API pubblica di Supabase non vi accede, solo il server. Le transazioni sono una alla volta
+(advisory lock), come in SQLite. I test girano su entrambi i motori: `app.pg.test.ts` usa PGlite, PostgreSQL in memoria.
 
 ## App Android e iOS
 

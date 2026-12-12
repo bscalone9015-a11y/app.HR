@@ -54,11 +54,11 @@ export const toSessionUser = (u: UserRecord): SessionUser => ({
   onboarded: !!u.onboardedAt,
 });
 
-export function createSession(db: Db, userId: string, now: Date): { token: string; expires: Date } {
+export async function createSession(db: Db, userId: string, now: Date): Promise<{ token: string; expires: Date }> {
   const token = randomBytes(32).toString('base64url');
   const expires = new Date(now.getTime() + SESSION_TTL_MS);
-  repo.purgeExpiredSessions(db, now.toISOString());
-  repo.insertSession(db, sha256(token), userId, now.toISOString(), expires.toISOString());
+  await repo.purgeExpiredSessions(db, now.toISOString());
+  await repo.insertSession(db, sha256(token), userId, now.toISOString(), expires.toISOString());
   return { token, expires };
 }
 
@@ -72,10 +72,10 @@ export const readSessionToken = (req: Request): string | undefined => {
   return undefined;
 };
 
-export const sessionUser = (db: Db, token: string | undefined, now: Date): UserRecord | undefined =>
-  token ? repo.sessionUser(db, sha256(token), now.toISOString()) : undefined;
+export const sessionUser = async (db: Db, token: string | undefined, now: Date): Promise<UserRecord | undefined> =>
+  token ? await repo.sessionUser(db, sha256(token), now.toISOString()) : undefined;
 
-export const destroySession = (db: Db, token: string) => repo.deleteSession(db, sha256(token));
+export const destroySession = async (db: Db, token: string) => await repo.deleteSession(db, sha256(token));
 
 const isHttps = (req: Request) => req.secure || req.headers['x-forwarded-proto'] === 'https';
 
@@ -146,7 +146,7 @@ export interface DemoAccount {
  * Crea un account per ogni lavoratore, un caporeparto e un capoturno per reparto e un account HR (password condivisa demo).
  * Sono già completi (contatti inclusi): al primo accesso nessun questionario.
  */
-export function seedDemoUsers(db: Db, now: Date): DemoAccount[] {
+export async function seedDemoUsers(db: Db, now: Date): Promise<DemoAccount[]> {
   const hash = hashPassword(DEMO_PASSWORD); // un solo hash: è un ambiente demo
   const createdAt = now.toISOString();
   const accounts: DemoAccount[] = [];
@@ -157,24 +157,24 @@ export function seedDemoUsers(db: Db, now: Date): DemoAccount[] {
     const slug = name.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z]+/g, '.').replace(/^\.|\.$/g, '');
     return { phone: `+39347${String(1000000 + n * 7919).slice(-7)}`, email: `${slug || 'utente'}@workshift.example` };
   };
-  const add = (u: Omit<UserRecord, 'passwordHash' | 'active' | 'createdAt'>, detail: string) => {
+  const add = async (u: Omit<UserRecord, 'passwordHash' | 'active' | 'createdAt'>, detail: string) => {
     const c = contacts(u.displayName);
     if (u.employeeId) {
-      const e = repo.employee(db, u.employeeId);
-      if (e) repo.upsertEmployee(db, { ...e, phone: e.phone ?? c.phone, email: e.email ?? c.email, onboardedAt: e.onboardedAt ?? createdAt });
+      const e = await repo.employee(db, u.employeeId);
+      if (e) await repo.upsertEmployee(db, { ...e, phone: e.phone ?? c.phone, email: e.email ?? c.email, onboardedAt: e.onboardedAt ?? createdAt });
     }
-    repo.insertUser(db, { phone: c.phone, email: c.email, onboardedAt: createdAt, ...u, passwordHash: hash, active: true, createdAt });
+    await repo.insertUser(db, { phone: c.phone, email: c.email, onboardedAt: createdAt, ...u, passwordHash: hash, active: true, createdAt });
     accounts.push({ username: u.username, role: u.role, displayName: u.displayName, detail });
   };
-  add({ id: 'u-hr-admin', username: 'hr.admin', displayName: 'Ufficio HR', role: 'HR' }, 'Accesso completo');
-  for (const d of repo.departments(db)) {
-    add({ id: `u-capo-${DEPT_SLUG[d.id]}`, username: `capo.${DEPT_SLUG[d.id]}`, displayName: d.lead, role: 'CAPOREPARTO', department: d.id }, d.id);
-    add({ id: `u-capoturno-${DEPT_SLUG[d.id]}`, username: `capoturno.${DEPT_SLUG[d.id]}`, displayName: SHIFT_LEADS[d.id], role: 'CAPOTURNO', department: d.id }, d.id);
+  await add({ id: 'u-hr-admin', username: 'hr.admin', displayName: 'Ufficio HR', role: 'HR' }, 'Accesso completo');
+  for (const d of await repo.departments(db)) {
+    await add({ id: `u-capo-${DEPT_SLUG[d.id]}`, username: `capo.${DEPT_SLUG[d.id]}`, displayName: d.lead, role: 'CAPOREPARTO', department: d.id }, d.id);
+    await add({ id: `u-capoturno-${DEPT_SLUG[d.id]}`, username: `capoturno.${DEPT_SLUG[d.id]}`, displayName: SHIFT_LEADS[d.id], role: 'CAPOTURNO', department: d.id }, d.id);
   }
-  for (const e of repo.employees(db).filter((x) => !x.indirect))
-    add({ id: `u-${e.id}`, username: e.code.toLowerCase(), displayName: e.name, role: 'DIPENDENTE', employeeId: e.id }, `${e.name} · ${e.department}`);
+  for (const e of (await repo.employees(db)).filter((x) => !x.indirect))
+    await add({ id: `u-${e.id}`, username: e.code.toLowerCase(), displayName: e.name, role: 'DIPENDENTE', employeeId: e.id }, `${e.name} · ${e.department}`);
   // i capi sono anche lavoratori (indiretti): scheda nel listone e codice dipendente
-  linkAllLeads(db, createdAt);
+  await linkAllLeads(db, createdAt);
   return accounts;
 }
 
@@ -182,25 +182,24 @@ export function seedDemoUsers(db: Db, now: Date): DemoAccount[] {
  * Solo demo: gli account demo creati prima di questa versione (senza questionario compilato)
  * diventano completi, così il questionario non viene riproposto e i dati salvati restano.
  */
-export function completeDemoAccounts(db: Db, now: Date): number {
+export async function completeDemoAccounts(db: Db, now: Date): Promise<number> {
   const at = now.toISOString();
   let n = 0;
-  for (const u of repo.users(db)) {
+  for (const u of await repo.users(db)) {
     if (u.onboardedAt) continue;
-    const e = u.employeeId ? repo.employee(db, u.employeeId) : undefined;
+    const e = u.employeeId ? await repo.employee(db, u.employeeId) : undefined;
     const slug = u.displayName.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z]+/g, '.').replace(/^\.|\.$/g, '');
     const phone = u.phone ?? e?.phone ?? `+39348${String(1000000 + ++n * 7919).slice(-7)}`;
     const email = u.email ?? e?.email ?? `${slug || 'utente'}@workshift.example`;
-    if (e) repo.upsertEmployee(db, { ...e, phone: e.phone ?? phone, email: e.email ?? email, onboardedAt: e.onboardedAt ?? at });
-    repo.setUserContacts(db, u.id, phone, email, at);
+    if (e) await repo.upsertEmployee(db, { ...e, phone: e.phone ?? phone, email: e.email ?? email, onboardedAt: e.onboardedAt ?? at });
+    await repo.setUserContacts(db, u.id, phone, email, at);
     n++;
   }
   return n;
 }
 
-export const demoAccountList = (db: Db): DemoAccount[] =>
-  repo
-    .users(db)
+export const demoAccountList = async (db: Db): Promise<DemoAccount[]> =>
+  (await repo.users(db))
     .filter((u) => u.active)
     .map((u) => ({
       username: u.username,
@@ -210,8 +209,8 @@ export const demoAccountList = (db: Db): DemoAccount[] =>
     }));
 
 /** Crea l'amministratore HR iniziale (installazioni reali, database vuoto) */
-export function createInitialAdmin(db: Db, username: string, password: string, now: Date) {
-  repo.insertUser(db, {
+export async function createInitialAdmin(db: Db, username: string, password: string, now: Date) {
+  await repo.insertUser(db, {
     id: `u-${randomUUID()}`,
     username,
     displayName: 'Amministratore HR',
