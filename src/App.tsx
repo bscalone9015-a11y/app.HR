@@ -8,6 +8,7 @@ import { LoginPage } from './features/auth/LoginPage';
 import { NotificationBell } from './features/notifications/NotificationBell';
 import { EmployeeView, isPersonalPage } from './features/employee/EmployeeView';
 import { ManagerView } from './features/manager/ManagerView';
+import { biometricName } from './lib/biometric';
 import { usePage } from './lib/usePage';
 import { OnboardingWizard } from './features/onboarding/OnboardingWizard';
 import { useApp } from './store/appStore';
@@ -173,7 +174,7 @@ function UserMenu({ name, role, onPassword, onBiometric, onLogout, onReset }: { 
         <div role="menu" className="absolute right-0 z-40 mt-1 w-52 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 text-sm shadow-lg dark:border-slate-700 dark:bg-slate-900">
           <p className="truncate px-3 py-2 text-xs text-slate-500 sm:hidden">{name}</p>
           <button role="menuitem" type="button" onClick={onPassword} className="block w-full px-3 py-2 text-left hover:bg-slate-50 dark:hover:bg-slate-800">Cambia password</button>
-          <button role="menuitem" type="button" data-testid="menu-biometric" onClick={onBiometric} className="block w-full px-3 py-2 text-left hover:bg-slate-50 dark:hover:bg-slate-800">Face ID / impronta</button>
+          <button role="menuitem" type="button" data-testid="menu-biometric" onClick={onBiometric} className="block w-full px-3 py-2 text-left hover:bg-slate-50 dark:hover:bg-slate-800">{biometricName()}</button>
           {onReset && <button role="menuitem" type="button" onClick={onReset} className="block w-full px-3 py-2 text-left hover:bg-slate-50 dark:hover:bg-slate-800">Reset dati demo</button>}
           <button role="menuitem" type="button" data-testid="logout" onClick={onLogout} className="block w-full px-3 py-2 text-left text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40">Esci</button>
         </div>

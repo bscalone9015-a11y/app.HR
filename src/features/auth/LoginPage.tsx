@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { biometricAvailable, biometricName, biometricUser } from '../../lib/biometric';
+import { isNativeApp, native } from '../../lib/native';
 import { ROLE_LABEL, type Role } from '../../domain/permissions';
 import { useApp } from '../../store/appStore';
 import { Badge, Button, Field, inputCls } from '../../components/ui/primitives';
@@ -17,9 +18,16 @@ export function LoginPage() {
   const loginBiometric = useApp((s) => s.loginBiometric);
   const config = useApp((s) => s.authConfig);
   const [bio, setBio] = useState(false);
-  const lastBioUser = biometricUser();
+  const [lastBioUser, setLastBioUser] = useState(biometricUser);
   useEffect(() => {
     void biometricAvailable().then(setBio);
+    // nell'app Android / iOS l'attivazione è salvata nel portachiavi del telefono:
+    // la memoria della pagina può non saperlo, quindi chiediamo al telefono
+    if (isNativeApp())
+      void native.bioStatus().then(
+        (s) => setLastBioUser(s.enrolled ? (s.username ?? biometricUser() ?? 'attivo su questo telefono') : null),
+        () => undefined,
+      );
   }, []);
   const bioLogin = async () => {
     if (busy) return;

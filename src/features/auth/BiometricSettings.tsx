@@ -85,8 +85,9 @@ export function BiometricSettings({ open, onClose }: { open: boolean; onClose: (
       <div className="flex items-start gap-3" data-testid="biometric-settings">
         <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-brand-50 text-brand-700 dark:bg-sky-900/40 dark:text-sky-300"><FaceIdIcon /></span>
         <p className="text-sm text-slate-600 dark:text-slate-300">
-          Accedi guardando il telefono o appoggiando il dito, senza digitare la password. Il volto e l'impronta restano sul
-          dispositivo: all'app arriva solo una firma digitale.
+          {isNativeApp()
+            ? `Accedi con ${biometricName()}, senza digitare la password. Le credenziali restano cifrate nel portachiavi del telefono e si sbloccano solo con ${biometricName()}.`
+            : "Accedi guardando il telefono o appoggiando il dito, senza digitare la password. Il volto e l'impronta restano sul dispositivo: all'app arriva solo una firma digitale."}
         </p>
       </div>
       {devices === null ? (
@@ -105,11 +106,13 @@ export function BiometricSettings({ open, onClose }: { open: boolean; onClose: (
       )}
       {available === false && (
         <p className="rounded-xl bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:bg-amber-950/40 dark:text-amber-200" data-testid="biometric-unavailable">
-          Su questo dispositivo o in questa pagina Face ID / impronta non sono disponibili. Apri l'app dal suo indirizzo (HTTPS) su un telefono con sblocco biometrico attivo.
+          {isNativeApp()
+            ? `${biometricName()} non è configurato su questo telefono: attivalo nelle impostazioni del telefono e riapri l'app.`
+            : "Su questo dispositivo o in questa pagina Face ID / impronta non sono disponibili. Apri l'app dal suo indirizzo (HTTPS) su un telefono con sblocco biometrico attivo."}
         </p>
       )}
       <div className="flex flex-wrap justify-end gap-2">
-        {devices && devices.length > 0 && <Button variant="danger" onClick={() => void remove()} disabled={busy}>Disattiva su tutti i dispositivi</Button>}
+        {devices && devices.length > 0 && <Button variant="danger" onClick={() => void remove()} disabled={busy}>{isNativeApp() ? 'Disattiva su questo telefono' : 'Disattiva su tutti i dispositivi'}</Button>}
         <Button onClick={() => void activate()} disabled={busy || !available} data-testid="biometric-activate">
           {busy ? 'Attendere…' : 'Attiva su questo dispositivo'}
         </Button>
