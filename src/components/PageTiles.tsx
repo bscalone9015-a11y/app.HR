@@ -1,5 +1,4 @@
 import type { ReactNode } from 'react';
-import { Button } from './ui/primitives';
 
 export interface Tile {
   id: string;
@@ -39,7 +38,15 @@ export function PageTiles({ title, tiles, onOpen }: { title?: string; tiles: Til
 export function PageHeader({ title, onBack, children }: { title: string; onBack: () => void; children?: ReactNode }) {
   return (
     <div className="mb-4 flex flex-wrap items-center gap-3">
-      <Button variant="ghost" size="sm" onClick={onBack} data-testid="page-back" aria-label="Torna alla home">‹ Home</Button>
+      <button
+        type="button"
+        onClick={onBack}
+        data-testid="page-back"
+        aria-label="Indietro, torna alla home"
+        className="inline-flex min-h-[2.75rem] items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-base font-semibold text-white shadow-sm transition hover:bg-blue-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 focus-visible:ring-offset-2 active:scale-[0.97]"
+      >
+        <span aria-hidden className="text-xl leading-none">‹</span> Indietro
+      </button>
       <h1 className="min-w-0 flex-1 text-lg font-semibold" data-testid="page-title">{title}</h1>
       {children}
     </div>
