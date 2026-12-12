@@ -22,6 +22,8 @@
   }
 }
 body { @apply bg-slate-50 dark:bg-slate-950; }
+/* telefono: niente ritardo sul tocco e testo che non si ingrandisce da solo ruotando lo schermo */
+html { -webkit-text-size-adjust: 100%; touch-action: manipulation; }
 
 @keyframes fadein {
   from { opacity: 0; transform: translateY(6px); }

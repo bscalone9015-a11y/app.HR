@@ -176,6 +176,9 @@ export default function App() {
             overScrollMode="never"
             bounces={false}
             pullToRefreshEnabled={false}
+            // iOS (nuova architettura): senza un valore esplicito la decelerazione resta a 0 e lo
+            // scorrimento si ferma appena si alza il dito; "normal" è l'inerzia di Safari
+            decelerationRate="normal"
             textZoom={100}
             style={styles.root}
           />
