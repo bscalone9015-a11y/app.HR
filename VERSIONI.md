@@ -54,6 +54,7 @@ Riporta davvero l'app alla v1.12.0: il codice torna com'era, con un nuovo commit
 <!-- tabella:inizio -->
 | Versione | Data | Titolo | Parole chiave | Branch |
 |---|---|---|---|---|
+| [v1.15.2](#v1152) | 2026-12-12 | Testi della biometria corretti nell'app mobile | `testi-biometria` | `feature/testi-biometria` |
 | [v1.15.1](#v1151) | 2026-12-12 | App mobile corretta: pagina a grandezza naturale, ponte Android e numero di versione | `numero-versione` `viewport-mobile` `app-mobile` | `feature/numero-versione` |
 | [v1.14.2](#v1142) | 2026-12-12 | App mobile: pagina a grandezza naturale e ponte nativo Android | `viewport-mobile` `app-mobile` | `feature/viewport-mobile` |
 | [v1.15.0](#v1150) | 2026-12-10 | App Android e iOS | `app-mobile` | `feature/app-mobile` |
@@ -78,6 +79,16 @@ Riporta davvero l'app alla v1.12.0: il codice torna com'era, con un nuovo commit
 ## Dettagli
 
 <!-- dettagli -->
+
+### v1.15.2
+
+**Testi della biometria corretti nell'app mobile** · 2026-12-12
+
+- Parole chiave: `testi-biometria`
+- Branch: `feature/testi-biometria`
+- Modifiche:
+  - correggi(testi-biometria): nell'app il menu e la finestra usano il nome reale dello sblocco e il login legge l'attivazione dal telefono
+- Tornare a questa versione: `npm run ripristina -- v1.15.2`
 
 ### v1.15.1
 
