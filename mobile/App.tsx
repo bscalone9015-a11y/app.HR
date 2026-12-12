@@ -88,7 +88,10 @@ const handlers: Record<string, Handler> = {
       if (savedBrightness === null) savedBrightness = await Brightness.getBrightnessAsync();
       await Brightness.setBrightnessAsync(1);
     } else if (savedBrightness !== null) {
-      await Brightness.setBrightnessAsync(savedBrightness);
+      // Android: restituisce il controllo al sistema (luminosità automatica e regolazioni dell'utente);
+      // iOS non ha una luminosità "di finestra": si rimette il valore di prima
+      if (Platform.OS === 'android') await Brightness.restoreSystemBrightnessAsync();
+      else await Brightness.setBrightnessAsync(savedBrightness);
       savedBrightness = null;
     }
     return true;
@@ -101,6 +104,7 @@ export default function App() {
   const [failure, setFailure] = useState<string | null>(null);
   const [native, setNative] = useState<string | null>(null);
   const canGoBack = useRef(false);
+  const pageUrl = useRef('');
 
   useEffect(() => {
     (async () => {
@@ -126,7 +130,10 @@ export default function App() {
   }, []);
 
   const onMessage = useCallback(async (e: WebViewMessageEvent) => {
-    if (!e.nativeEvent.url.startsWith('file://')) return; // solo la demo impacchettata può usare il ponte
+    // solo la demo impacchettata (file://) può usare il ponte. Su Android l'url del messaggio arriva vuoto
+    // o "null" per le pagine file://: in quel caso vale l'url della pagina visto negli eventi di navigazione
+    const from = /^[a-z][a-z0-9+.-]*:/i.test(e.nativeEvent.url ?? '') ? e.nativeEvent.url : pageUrl.current;
+    if (!from.startsWith('file://')) return;
     let msg: { id?: string; type?: string; payload?: unknown };
     try { msg = JSON.parse(e.nativeEvent.data); } catch { return; }
     const handler = msg.type ? handlers[msg.type] : undefined;
@@ -158,7 +165,7 @@ export default function App() {
             javaScriptEnabled
             injectedJavaScriptBeforeContentLoaded={native}
             onMessage={onMessage}
-            onNavigationStateChange={(s: WebViewNavigation) => { canGoBack.current = s.canGoBack; }}
+            onNavigationStateChange={(s: WebViewNavigation) => { canGoBack.current = s.canGoBack; pageUrl.current = s.url; }}
             onShouldStartLoadWithRequest={(req: WebViewNavigation) => {
               if (/^(file|about|blob|data):/.test(req.url)) return true;
               void Linking.openURL(req.url); // tel:, mailto:, link esterni → app di sistema
