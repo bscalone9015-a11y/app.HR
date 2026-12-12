@@ -54,6 +54,7 @@ Riporta davvero l'app alla v1.12.0: il codice torna com'era, con un nuovo commit
 <!-- tabella:inizio -->
 | Versione | Data | Titolo | Parole chiave | Branch |
 |---|---|---|---|---|
+| [v1.14.2](#v1142) | 2026-12-12 | App mobile: pagina a grandezza naturale e ponte nativo Android | `viewport-mobile` `app-mobile` | `feature/viewport-mobile` |
 | [v1.15.0](#v1150) | 2026-12-10 | App Android e iOS | `app-mobile` | `feature/app-mobile` |
 | [v1.14.1](#v1141) | 2026-12-08 | Pubblicazione dei tag dal computer | `tag` `pubblica-tag` | `feature/pubblica-tag` |
 | [v1.14.0](#v1140) | 2026-12-08 | Versioni automatiche e ritorno alle versioni precedenti | `versioni` `ripristino` `branch` `commit` `versioni-automatiche` | `feature/versioni-automatiche` |
@@ -76,6 +77,21 @@ Riporta davvero l'app alla v1.12.0: il codice torna com'era, con un nuovo commit
 ## Dettagli
 
 <!-- dettagli -->
+
+### v1.14.2
+
+**App mobile: pagina a grandezza naturale e ponte nativo Android** · 2026-12-12
+
+- Parole chiave: `viewport-mobile`, `app-mobile`
+- Branch: `feature/viewport-mobile`
+- Modifiche:
+  - nuovo(app-mobile): ponte web verso l'app nativa (Face ID, vibrazione, luminosità badge)
+  - nuovo(app-mobile): app Android e iOS con Expo e librerie native
+  - docs(app-mobile): istruzioni Android Studio, iOS ed EAS
+  - manutenzione(app-mobile): collega il progetto EAS e allinea il nome nel lockfile
+  - correggi(viewport-mobile): demo a grandezza naturale sul telefono (meta viewport e charset)
+  - correggi(viewport-mobile): ponte nativo Android (impronta, luminosità badge, vibrazione)
+- Tornare a questa versione: `npm run ripristina -- v1.14.2`
 
 ### v1.15.0
 
