@@ -16,6 +16,7 @@ import type {
   LeaveRequest,
   NotificationKind,
   OvertimeDecision,
+  PartialMode,
   ScanEvent,
   ShiftCode,
   WeekDay,
@@ -263,6 +264,12 @@ export const MIGRATIONS: string[] = [
   `
   CREATE TABLE simulated_attendance (key TEXT PRIMARY KEY);
   `,
+  // v12 — permessi a ore: uscita anticipata / entrata posticipata in un solo giorno
+  `
+  ALTER TABLE leave_requests ADD COLUMN partial_mode TEXT;
+  ALTER TABLE leave_requests ADD COLUMN partial_hours REAL;
+  ALTER TABLE leave_requests ADD COLUMN partial_time TEXT;
+  `,
 ];
 
 export interface BiometricCredential {
@@ -378,6 +385,7 @@ const toRequest = (r: Row): LeaveRequest => ({
   decidedAt: str(r.decided_at),
   reason: str(r.reason),
   hours: num(r.hours),
+  partial: r.partial_mode ? { mode: r.partial_mode as PartialMode, hours: num(r.partial_hours), time: String(r.partial_time ?? '') } : undefined,
 });
 
 const toJustification = (r: Row): Justification => ({
@@ -494,10 +502,11 @@ export const repo = {
   insertRequest: (db: Db, r: LeaveRequest) =>
     db
       .prepare(
-        `INSERT INTO leave_requests (id, employee_id, department, type, start_date, end_date, notes, status, created_at, decided_at, reason, hours)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO leave_requests (id, employee_id, department, type, start_date, end_date, notes, status, created_at, decided_at, reason, hours, partial_mode, partial_hours, partial_time)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(r.id, r.employeeId, r.department, r.type, r.startDate, r.endDate, r.notes, r.status, r.createdAt, r.decidedAt ?? null, r.reason ?? null, r.hours),
+      .run(r.id, r.employeeId, r.department, r.type, r.startDate, r.endDate, r.notes, r.status, r.createdAt, r.decidedAt ?? null, r.reason ?? null, r.hours,
+        r.partial?.mode ?? null, r.partial?.hours ?? null, r.partial?.time ?? null),
   decideRequest: (db: Db, id: string, status: LeaveRequest['status'], decidedAt: string, hours: number, reason?: string) =>
     db.prepare('UPDATE leave_requests SET status = ?, decided_at = ?, hours = ?, reason = COALESCE(?, reason) WHERE id = ?').run(status, decidedAt, hours, reason ?? null, id),
   moveEmployeeRequests: (db: Db, employeeId: string, department: string) =>

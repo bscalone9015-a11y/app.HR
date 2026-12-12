@@ -9,7 +9,7 @@ import { isNativeApp, native, rememberCredentials } from '../lib/native';
 import { api, ApiError, setUnauthorizedHandler } from '../api/client';
 import type { AuthConfig, EmployeeInput, MutationResponse, Notice, OnboardingInput, Snapshot } from '../domain/api';
 import type { SessionUser } from '../domain/permissions';
-import type { AnomalyKind, DepartmentId, JustificationReason, LeaveType, ScanTarget, ShiftCode, WeekDay } from '../domain/types';
+import type { AnomalyKind, DepartmentId, JustificationReason, LeaveType, PartialMode, ScanTarget, ShiftCode, WeekDay } from '../domain/types';
 import { showSystemNotification } from '../lib/systemNotify';
 import { useToasts } from './toastStore';
 
@@ -21,6 +21,8 @@ export interface LeaveFormInput {
   startDate: string;
   endDate: string;
   notes: string;
+  /** Permesso a ore (un solo giorno) */
+  partial?: { mode: PartialMode; hours: number };
 }
 
 export interface JustificationFormInput {

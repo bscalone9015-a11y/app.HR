@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import { BALANCE_FOR_LEAVE, NOTICE_HOURS, SHIFT_STYLE, SHIFTS } from '../../domain/constants';
-import { absenceStart, ACTIVE_STATUSES, checkNotice, leaveHours, weekdaysBetween } from '../../domain/rules';
-import { LEAVE_TYPES, type Employee, type LeaveRequest, type LeaveType } from '../../domain/types';
+import { BALANCE_FOR_LEAVE, HOURLY_LEAVES, NOTICE_HOURS, SHIFT_STYLE, SHIFTS } from '../../domain/constants';
+import { absenceStart, ACTIVE_STATUSES, checkNotice, leaveHours, partialLabel, partialLeaveWindow, weekdaysBetween } from '../../domain/rules';
+import { LEAVE_TYPES, type Employee, type LeaveRequest, type LeaveType, type PartialMode } from '../../domain/types';
 import { useApp } from '../../store/appStore';
 import { Button, Card, cx, Field, inputCls, StatusBadge } from '../../components/ui/primitives';
 import { addDays, addMonths, formatDate, formatDateTime, parseISO, todayISO, weekDayOf } from '../../lib/dates';
@@ -197,25 +197,42 @@ function DayPanel({
   const [endDate, setEnd] = useState(day);
   const [notes, setNotes] = useState('');
   const [busy, setBusy] = useState(false);
+  // permesso a ore: uscita anticipata o entrata posticipata nel turno del giorno
+  const [duration, setDuration] = useState<'giorni' | 'ore'>('giorni');
+  const [mode, setMode] = useState<PartialMode>('uscita');
+  const [partHours, setPartHours] = useState(2);
 
   const endOptions = useMemo(() => weekdaysBetween(day, addDays(day, 27)), [day]);
-  const days = weekdaysBetween(day, endDate);
-  const hours = leaveHours(day, endDate);
-  const balanceKey = BALANCE_FOR_LEAVE[type];
   const shift = planCode ? SHIFTS[planCode] : undefined;
+  const hourlyAllowed = HOURLY_LEAVES.includes(type) && !!shift?.working;
+  const isPartial = duration === 'ore' && hourlyAllowed;
+  const maxHours = partialLeaveWindow(day, planCode, mode, 1)?.maxHours ?? 0;
+  const partHoursOk = Math.min(Math.max(1, partHours), Math.max(1, maxHours));
+  const win = isPartial ? partialLeaveWindow(day, planCode, mode, partHoursOk) : undefined;
+  const days = isPartial ? [day] : weekdaysBetween(day, endDate);
+  const hours = isPartial ? partHoursOk : leaveHours(day, endDate);
+  const balanceKey = BALANCE_FOR_LEAVE[type];
 
   // anteprima delle regole automatiche (il server decide comunque)
-  const start = absenceStart(day, planCode);
+  const start = win?.start ?? absenceStart(day, planCode);
   const notice = checkNotice(type, start, now);
   const noticeKo = !notice.allowed;
-  const fullDays = days.filter((d) => absentOn(d) - (ownActiveOn(d) ? 1 : 0) + 1 > max);
+  // il permesso a ore non pesa sulla soglia di assenti del reparto
+  const fullDays = isPartial ? [] : days.filter((d) => absentOn(d) - (ownActiveOn(d) ? 1 : 0) + 1 > max);
   const balanceKo = balanceKey !== undefined && employee.balances[balanceKey] < hours;
 
   const onSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (busy) return;
     setBusy(true);
-    const ok = await submitLeave({ employeeId: employee.id, type, startDate: day, endDate, notes });
+    const ok = await submitLeave({
+      employeeId: employee.id,
+      type,
+      startDate: day,
+      endDate: isPartial ? day : endDate,
+      notes,
+      partial: isPartial ? { mode, hours: partHoursOk } : undefined,
+    });
     setBusy(false);
     if (ok) setNotes('');
   };
@@ -245,7 +262,7 @@ function DayPanel({
         <ul className="mt-3 space-y-1.5" aria-label="Le tue richieste in questo giorno">
           {own.map((r) => (
             <li key={r.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 py-2 text-sm dark:bg-slate-800/60">
-              <span><strong>{r.type}</strong> · {formatDate(r.startDate)}{r.endDate !== r.startDate && ` → ${formatDate(r.endDate)}`}</span>
+              <span><strong>{r.type}</strong> · {formatDate(r.startDate)}{r.endDate !== r.startDate && ` → ${formatDate(r.endDate)}`}{r.partial && ` · ${partialLabel(r.partial)}`}</span>
               <StatusBadge status={r.status} />
               {r.reason && <span className="w-full text-xs text-slate-500">{r.reason}</span>}
             </li>
@@ -254,20 +271,68 @@ function DayPanel({
       )}
 
       <form onSubmit={onSubmit} className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2" data-testid="leave-form">
-        <Field label="Causale">
+        <Field label="Causale" hint={HOURLY_LEAVES.includes(type) ? undefined : `A ore: ${HOURLY_LEAVES.join(', ')}`}>
           {(id) => (
             <select id={id} name="type" className={inputCls} value={type} onChange={(e) => setType(e.target.value as LeaveType)}>
               {LEAVE_TYPES.map((t) => <option key={t}>{t}</option>)}
             </select>
           )}
         </Field>
-        <Field label="Fino a (compreso)">
-          {(id) => (
-            <select id={id} name="endDate" className={inputCls} value={endDate} onChange={(e) => setEnd(e.target.value)}>
-              {endOptions.map((d) => <option key={d} value={d}>{d === day ? 'Solo questo giorno' : shortDay(d)}</option>)}
-            </select>
-          )}
-        </Field>
+        {hourlyAllowed ? (
+          <div>
+            <p className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-400" id="leave-duration-label">Durata</p>
+            <div className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1 dark:bg-slate-800" role="radiogroup" aria-labelledby="leave-duration-label">
+              {(['giorni', 'ore'] as const).map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  role="radio"
+                  aria-checked={duration === d}
+                  data-testid={`leave-duration-${d}`}
+                  onClick={() => setDuration(d)}
+                  className={cx(
+                    'rounded-lg px-3 py-2 text-sm font-medium transition',
+                    duration === d ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-white' : 'text-slate-600 dark:text-slate-300',
+                  )}
+                >
+                  {d === 'giorni' ? 'Giornata intera' : 'A ore'}
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : null}
+        {isPartial ? (
+          <>
+            <Field label="Tipo di permesso">
+              {(id) => (
+                <select id={id} name="partialMode" data-testid="leave-partial-mode" className={inputCls} value={mode} onChange={(e) => setMode(e.target.value as PartialMode)}>
+                  <option value="uscita">Uscita anticipata</option>
+                  <option value="entrata">Entrata posticipata</option>
+                </select>
+              )}
+            </Field>
+            <Field label="Ore di permesso">
+              {(id) => (
+                <select id={id} name="partialHours" data-testid="leave-partial-hours" className={inputCls} value={partHoursOk} onChange={(e) => setPartHours(Number(e.target.value))}>
+                  {Array.from({ length: maxHours }, (_, i) => i + 1).map((h) => <option key={h} value={h}>{h} {h === 1 ? 'ora' : 'ore'}</option>)}
+                </select>
+              )}
+            </Field>
+            {win && shift && (
+              <p className="rounded-xl bg-brand-50 px-3 py-2 text-sm text-brand-900 sm:col-span-2 dark:bg-sky-900/30 dark:text-sky-100" data-testid="leave-partial-summary">
+                Turno {shift.label} {shift.start}–{shift.end}: <strong>{mode === 'uscita' ? `esci alle ${win.time}` : `entri alle ${win.time}`}</strong> ({partHoursOk} {partHoursOk === 1 ? 'ora' : 'ore'} di permesso).
+              </p>
+            )}
+          </>
+        ) : (
+          <Field label="Fino a (compreso)">
+            {(id) => (
+              <select id={id} name="endDate" className={inputCls} value={endDate} onChange={(e) => setEnd(e.target.value)}>
+                {endOptions.map((d) => <option key={d} value={d}>{d === day ? 'Solo questo giorno' : shortDay(d)}</option>)}
+              </select>
+            )}
+          </Field>
+        )}
         <div className="sm:col-span-2">
           <Field label="Note / Protocollo">
             {(id) => <input id={id} name="notes" className={inputCls} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Es. protocollo certificato INPS, n. pratica" />}
@@ -298,7 +363,7 @@ function DayPanel({
         <div className="flex flex-wrap items-center justify-between gap-2 sm:col-span-2">
           <p className="text-xs text-slate-500">
             {!noticeKo && <>Richiedibile fino al {formatDateTime(notice.deadline.toISOString())} · </>}
-            {days.length} {days.length === 1 ? 'giorno' : 'giorni'} · {hours}h
+            {isPartial && win ? partialLabel({ mode, hours, time: win.time }) : <>{days.length} {days.length === 1 ? 'giorno' : 'giorni'} · {hours}h</>}
             {balanceKey && <> · saldo {employee.balances[balanceKey]}h</>}
           </p>
           <Button type="submit" data-testid="submit-leave" disabled={busy}>{busy ? 'Invio…' : 'Invia richiesta'}</Button>

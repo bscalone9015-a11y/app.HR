@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { DepartmentId } from '../../domain/types';
-import { leaveHours } from '../../domain/rules';
+import { partialLabel, requestHours } from '../../domain/rules';
 import { useApp } from '../../store/appStore';
 import { Badge, Button, Card, EmptyState, StatusBadge, TableWrap, td, th } from '../../components/ui/primitives';
 import { formatDate } from '../../lib/dates';
@@ -45,8 +45,8 @@ export function ApprovalsPanel({ deptId, canDecideLeave }: { deptId: DepartmentI
                 <tr key={r.id}>
                   <td className={td}>{nameOf(r.employeeId)}</td>
                   <td className={td}>{r.type}</td>
-                  <td className={td}>{formatDate(r.startDate)}{r.endDate !== r.startDate && ` → ${formatDate(r.endDate)}`}</td>
-                  <td className={`${td} tabular-nums`}>{r.status === 'Approvato' ? r.hours : leaveHours(r.startDate, r.endDate)}</td>
+                  <td className={td}>{formatDate(r.startDate)}{r.endDate !== r.startDate && ` → ${formatDate(r.endDate)}`}{r.partial && <span className="block text-xs text-slate-500">A ore: {partialLabel(r.partial)}</span>}</td>
+                  <td className={`${td} tabular-nums`}>{r.status === 'Approvato' ? r.hours : requestHours(r)}</td>
                   <td className={`${td} max-w-[220px] truncate text-slate-500`} title={r.reason ?? r.notes}>{r.reason ?? (r.notes || '—')}</td>
                   <td className={td}><StatusBadge status={r.status} /></td>
                   <td className={`${td} text-right`}>

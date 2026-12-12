@@ -191,6 +191,39 @@ describe('ruolo DIPENDENTE', () => {
     expect((await emp.call('POST', '/justifications', { employeeId: 'emp-89422', date: TODAY, anomaly: 'Mancata Uscita', reason: 'Dimenticanza Badge / QR', actualTime: '14:00', notes: '' })).status).toBe(403);
   });
 
+  it('chiede un permesso a ore: uscita anticipata calcolata dal turno, approvato scala solo quelle ore', async () => {
+    const capo = await as('capo.presse');
+    expect((await capo.call('PUT', '/shifts', { employeeId: 'emp-89421', day: 'Ven', code: 'M' })).status).toBe(200);
+    const emp = await as('emp-89421');
+    const rolBefore = employee(await emp.state(), 'emp-89421').balances.rolHours;
+    const res = await emp.call<{ result: { id: string; status: string; partial?: { mode: string; hours: number; time: string } } }>(
+      'POST', '/leave-requests', leave('emp-89421', { type: 'Permesso ROL', partial: { mode: 'uscita', hours: 2 } }));
+    expect(res.status).toBe(201);
+    // turno Mattino 06:00–14:00, 2 ore di permesso: esce alle 12:00
+    expect(res.body.result).toMatchObject({ status: 'In attesa', partial: { mode: 'uscita', hours: 2, time: '12:00' } });
+    const id = res.body.result.id;
+    expect((await capo.call('POST', `/leave-requests/${id}/decision`, { decision: 'Approvato' })).status).toBe(200);
+    const after = employee(await emp.state(), 'emp-89421');
+    expect(after.balances.rolHours).toBe(rolBefore - 2);
+    expect((await emp.state()).requests.find((r) => r.id === id)).toMatchObject({ status: 'Approvato', hours: 2 });
+    // entrata posticipata di 3 ore: entra alle 09:00
+    const late = await emp.call<{ result: { partial?: { time: string } } }>('POST', '/leave-requests',
+      leave('emp-89421', { type: 'Permesso ROL', startDate: addDays(TODAY, 17), endDate: addDays(TODAY, 17), partial: { mode: 'entrata', hours: 3 } }));
+    expect(late.status).toBe(201);
+    expect(late.body.result.partial?.time).toBe('09:00');
+  });
+
+  it('permesso a ore: solo causali ammesse, un giorno, meno ore del turno', async () => {
+    const capo = await as('capo.presse');
+    await capo.call('PUT', '/shifts', { employeeId: 'emp-89421', day: 'Ven', code: 'M' });
+    const emp = await as('emp-89421');
+    expect((await emp.call('POST', '/leave-requests', leave('emp-89421', { type: 'Ferie', partial: { mode: 'uscita', hours: 2 } }))).status).toBe(400);
+    expect((await emp.call('POST', '/leave-requests', leave('emp-89421', { type: 'Permesso ROL', endDate: addDays(TODAY, 13), partial: { mode: 'uscita', hours: 2 } }))).status).toBe(400);
+    expect((await emp.call('POST', '/leave-requests', leave('emp-89421', { type: 'Permesso ROL', partial: { mode: 'uscita', hours: 8 } }))).status).toBe(400);
+    await capo.call('PUT', '/shifts', { employeeId: 'emp-89421', day: 'Ven', code: 'R' });
+    expect((await emp.call('POST', '/leave-requests', leave('emp-89421', { type: 'Permesso ROL', partial: { mode: 'uscita', hours: 2 } }))).status).toBe(422);
+  });
+
   it('non può approvare, gestire turni, listone, timbrature o paghe', async () => {
     const emp = await as('emp-89421');
     expect((await emp.call('POST', '/leave-requests/req-seed-1/decision', { decision: 'Approvato' })).status).toBe(403);
@@ -917,7 +950,7 @@ describe('infrastruttura', () => {
       first.close();
       const second = openDatabase(path);
       expect((second.prepare('SELECT COUNT(*) AS n FROM users').get() as { n: number }).n).toBeGreaterThan(25);
-      expect((second.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(11);
+      expect((second.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(12);
       second.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -938,7 +971,7 @@ describe('infrastruttura', () => {
         INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES ('t1', 'u1', '2026-12-01', '2099-01-01');`);
       old.close();
       const migrated = openDatabase(path);
-      expect((migrated.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(11);
+      expect((migrated.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(12);
       expect(repo.requests(migrated).map((r) => [r.id, r.status])).toEqual([['r1', 'Rifiutato (Auto 10%)']]);
       // v6: mansione rinominata in reparti e listone
       expect(repo.departments(migrated)[0]).toEqual({ id: 'OFFICE', lead: 'Lead', roles: ['Operatore Pressa Taglio', 'Altro'], stations: [] });

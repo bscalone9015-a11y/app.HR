@@ -91,6 +91,20 @@ export interface LeaveRequest {
   reason?: string;
   /** Ore conteggiate in busta paga al momento dell'approvazione */
   hours: number;
+  /** Permesso a ore: solo una parte del turno di un giorno (assente = giornata intera) */
+  partial?: PartialLeave;
+}
+
+/** Uscita anticipata (si lavora l'inizio del turno) o entrata posticipata (si lavora la fine) */
+export const PARTIAL_MODES = ['uscita', 'entrata'] as const;
+export type PartialMode = (typeof PARTIAL_MODES)[number];
+
+export interface PartialLeave {
+  mode: PartialMode;
+  /** Ore di permesso */
+  hours: number;
+  /** HH:mm: ora di uscita anticipata o di entrata posticipata */
+  time: string;
 }
 
 export const JUSTIFICATION_REASONS = [

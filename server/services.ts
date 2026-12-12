@@ -4,7 +4,7 @@
 // perimetro, gira in una transazione SQLite e riusa le regole pure di src/domain.
 // ---------------------------------------------------------------------------
 import { randomUUID } from 'node:crypto';
-import { BALANCE_FOR_LEAVE, REMINDER_MINUTES, SHIFTS } from '../src/domain/constants';
+import { BALANCE_FOR_LEAVE, HOURLY_LEAVES, REMINDER_MINUTES, SHIFTS } from '../src/domain/constants';
 import { can, canAccessDepartment, canActOnEmployee, isDeptLead, type Capability, type SessionUser } from '../src/domain/permissions';
 import {
   absenceStart,
@@ -15,6 +15,9 @@ import {
   isWeekday,
   leaveHours,
   nextShiftReminder,
+  partialLabel,
+  partialLeaveWindow,
+  requestHours,
   type ShiftReminder,
 } from '../src/domain/rules';
 import type {
@@ -207,19 +210,36 @@ export function createServices(db: Db, clock: Clock) {
           throw new AppError(400, 'Date non valide', 'La data di fine deve essere uguale o successiva alla data di inizio.');
         if (!isWeekday(input.startDate) || !isWeekday(input.endDate))
           throw new AppError(400, 'Giorno non lavorativo', 'Inizio e fine della richiesta devono cadere tra lunedì e venerdì.');
-        const hours = leaveHours(input.startDate, input.endDate);
+        const shiftCode = repo.shifts(db)[employee.id]?.[weekDayOf(input.startDate)];
+        // permesso a ore: un solo giorno, causale ammessa, orario calcolato dal turno pianificato
+        let partial: LeaveRequest['partial'];
+        if (input.partial) {
+          if (!HOURLY_LEAVES.includes(input.type))
+            throw new AppError(400, 'Causale non a ore', `${input.type} si chiede solo a giornate intere. A ore: ${HOURLY_LEAVES.join(', ')}.`);
+          if (input.endDate !== input.startDate)
+            throw new AppError(400, 'Un solo giorno', 'Il permesso a ore vale per un solo giorno.');
+          const win = partialLeaveWindow(input.startDate, shiftCode, input.partial.mode, input.partial.hours);
+          if (!win) throw new AppError(422, 'Nessun turno', 'In quel giorno non hai un turno di lavoro: il permesso a ore non serve.');
+          if (input.partial.hours > win.maxHours)
+            throw new AppError(422, 'Troppe ore', `In questo turno puoi chiedere al massimo ${win.maxHours} ore: per assentarti tutto il turno scegli la giornata intera.`);
+          partial = { mode: input.partial.mode, hours: input.partial.hours, time: win.time };
+        }
+        const hours = partial ? partial.hours : leaveHours(input.startDate, input.endDate);
         const balanceKey = BALANCE_FOR_LEAVE[input.type];
         if (balanceKey && employee.balances[balanceKey] < hours)
           throw new AppError(422, 'Saldo insufficiente', `Richieste ${hours}h di ${input.type}, disponibili ${employee.balances[balanceKey]}h.`);
 
         // Regole automatiche, sui dati committati e dentro la stessa transazione:
-        // 1) preavviso di 48 ore dall'inizio del turno  2) massimo 10% degli operatori assenti in ogni giorno del periodo
-        const start = absenceStart(input.startDate, repo.shifts(db)[employee.id]?.[weekDayOf(input.startDate)]);
+        // 1) preavviso di 48 ore dall'inizio dell'assenza  2) massimo 10% degli operatori assenti in ogni giorno del periodo
+        // (il permesso a ore non toglie il lavoratore dal turno: non pesa sulla soglia)
+        const start = partial
+          ? partialLeaveWindow(input.startDate, shiftCode, partial.mode, partial.hours)!.start
+          : absenceStart(input.startDate, shiftCode);
         const notice = checkNotice(input.type, start, clock());
-        const threshold = notice.allowed
+        const threshold = notice.allowed && !partial
           ? checkAbsenceThreshold(employee, dept, repo.employees(db), repo.requests(db), input.startDate, input.endDate, today())
           : undefined;
-        const status: LeaveRequest['status'] = !notice.allowed ? 'Rifiutato (Auto preavviso)' : threshold?.allowed ? 'In attesa' : 'Rifiutato (Auto 10%)';
+        const status: LeaveRequest['status'] = !notice.allowed ? 'Rifiutato (Auto preavviso)' : partial || threshold?.allowed ? 'In attesa' : 'Rifiutato (Auto 10%)';
         const reason = notice.reason ?? threshold?.reason;
         const accepted = status === 'In attesa';
         const now = nowIso();
@@ -236,6 +256,7 @@ export function createServices(db: Db, clock: Clock) {
           decidedAt: accepted ? undefined : now,
           reason,
           hours: 0, // nessuna ora in busta paga finché non approvata
+          partial,
         };
         repo.insertRequest(db, request);
         if (!accepted && reason) notify(employee.id, 'rifiuto', `${input.type} ${status === 'Rifiutato (Auto preavviso)' ? 'rifiutato: preavviso' : 'rifiutato: soglia 10%'}`, reason);
@@ -243,7 +264,7 @@ export function createServices(db: Db, clock: Clock) {
         return {
           result: request,
           notice: accepted
-            ? { kind: 'success', title: 'Richiesta inviata', message: `${input.type}: in attesa di approvazione del caporeparto.` }
+            ? { kind: 'success', title: 'Richiesta inviata', message: `${input.type}${partial ? ` (${partialLabel(partial)})` : ''}: in attesa di approvazione del caporeparto.` }
             : { kind: 'warning', title: status, message: reason },
         };
       });
@@ -261,17 +282,18 @@ export function createServices(db: Db, clock: Clock) {
         if (input.decision === 'Rifiutato') {
           const why = input.reason?.trim() || `Rifiutata da ${actor.displayName}`;
           repo.decideRequest(db, id, 'Rifiutato', now, 0, why);
-          const period = req.startDate === req.endDate ? formatDate(req.startDate) : `${formatDate(req.startDate)} → ${formatDate(req.endDate)}`;
+          const period = req.startDate === req.endDate ? `${formatDate(req.startDate)}${req.partial ? `, ${partialLabel(req.partial)}` : ''}` : `${formatDate(req.startDate)} → ${formatDate(req.endDate)}`;
           notify(req.employeeId, 'rifiuto', `${req.type} rifiutato dal caporeparto`, `${period}. Motivo: ${why}`);
           repo.audit(db, 'leave.rejected', { id }, now, actor.id);
           return { result: repo.request(db, id), notice: { kind: 'info', title: 'Richiesta rifiutata' } };
         }
         const employee = getEmployee(req.employeeId);
-        const hours = leaveHours(req.startDate, req.endDate);
+        const hours = requestHours(req);
         const balanceKey = BALANCE_FOR_LEAVE[req.type];
         if (balanceKey && employee.balances[balanceKey] < hours)
           throw new AppError(422, 'Saldo insufficiente', `${employee.name} ha ${employee.balances[balanceKey]}h di ${req.type}, servono ${hours}h.`);
-        const coversToday = rangesOverlap(req.startDate, req.endDate, today(), today());
+        // il permesso a ore non cambia lo stato del lavoratore: resta in servizio per il resto del turno
+        const coversToday = !req.partial && rangesOverlap(req.startDate, req.endDate, today(), today());
         repo.upsertEmployee(db, {
           ...employee,
           sicknessHours: req.type === 'Malattia' ? employee.sicknessHours + hours : employee.sicknessHours,

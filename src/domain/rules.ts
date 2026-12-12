@@ -14,6 +14,7 @@ import type {
   LeaveType,
   OvertimeDecision,
   OvertimeEntry,
+  PartialMode,
   RequestStatus,
   ShiftCode,
   WeekPlan,
@@ -72,7 +73,8 @@ export const absentOnDay = (
   const inDept = new Set(employees.filter(counted).map((e) => e.id));
   const ids = new Set<string>();
   for (const r of requests)
-    if (inDept.has(r.employeeId) && ACTIVE_STATUSES.includes(r.status) && r.startDate <= day && r.endDate >= day) ids.add(r.employeeId);
+    // un permesso a ore non toglie il lavoratore dal turno: non conta tra gli assenti
+    if (!r.partial && inDept.has(r.employeeId) && ACTIVE_STATUSES.includes(r.status) && r.startDate <= day && r.endDate >= day) ids.add(r.employeeId);
   if (day === today) for (const e of employees) if (counted(e) && isAbsentStatus(e)) ids.add(e.id);
   return ids;
 };
@@ -261,6 +263,46 @@ export const nextShiftReminder = (employee: Employee, plan: WeekPlan | undefined
 
 export const leaveHours = (startDate: string, endDate: string): number =>
   workingDaysBetween(startDate, endDate) * HOURS_PER_DAY;
+
+/** Ore di una richiesta: quelle del permesso a ore, altrimenti le giornate intere */
+export const requestHours = (r: Pick<LeaveRequest, 'startDate' | 'endDate' | 'partial'>): number =>
+  r.partial ? r.partial.hours : leaveHours(r.startDate, r.endDate);
+
+const toHHMM = (d: Date) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+
+export interface PartialWindow {
+  /** HH:mm: ora di uscita anticipata o di entrata posticipata */
+  time: string;
+  /** Inizio dell'assenza (per il preavviso) */
+  start: Date;
+  /** Ore massime chiedibili in quel turno (almeno un'ora va lavorata) */
+  maxHours: number;
+}
+
+/**
+ * Permesso a ore nel turno del giorno: uscita anticipata = fine turno meno le ore,
+ * entrata posticipata = inizio turno più le ore. Senza turno lavorativo non si può chiedere.
+ */
+export const partialLeaveWindow = (day: string, code: ShiftCode | undefined, mode: PartialMode, hours: number): PartialWindow | undefined => {
+  const def = code ? SHIFTS[code] : undefined;
+  if (!def?.working || !def.start || !def.end) return undefined;
+  const start = absenceStart(day, code);
+  const end = new Date(start);
+  const [eh, em] = def.end.split(':').map(Number);
+  end.setHours(eh ?? 0, em ?? 0, 0, 0);
+  if (end <= start) end.setDate(end.getDate() + 1);
+  const length = (end.getTime() - start.getTime()) / 3_600_000;
+  const maxHours = Math.max(0, Math.min(HOURS_PER_DAY, Math.floor(length)) - 1);
+  if (mode === 'uscita') {
+    const out = new Date(end.getTime() - hours * 3_600_000);
+    return { time: toHHMM(out), start: out, maxHours };
+  }
+  return { time: toHHMM(new Date(start.getTime() + hours * 3_600_000)), start, maxHours };
+};
+
+/** "2h · uscita alle 12:00" */
+export const partialLabel = (p: { mode: PartialMode; hours: number; time: string }): string =>
+  `${p.hours}h · ${p.mode === 'uscita' ? 'uscita alle' : 'entrata alle'} ${p.time}`;
 
 // ---------------------------------------------------------------------------
 // Anomalie di timbratura

@@ -13,6 +13,7 @@ import type {
   JustificationReason,
   LeaveRequest,
   LeaveType,
+  PartialMode,
   OvertimeDecision,
   ScanEvent,
   ScanTarget,
@@ -69,6 +70,8 @@ export interface LeaveInput {
   startDate: string;
   endDate: string;
   notes: string;
+  /** Permesso a ore in un solo giorno: l'orario lo calcola il server dal turno */
+  partial?: { mode: PartialMode; hours: number };
 }
 
 export interface LeaveDecisionInput {

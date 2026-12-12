@@ -1,4 +1,5 @@
 import { SHIFT_STYLE, SHIFTS } from '../../domain/constants';
+import { partialLabel } from '../../domain/rules';
 import { WEEK_DAYS, type Employee } from '../../domain/types';
 import { useApp } from '../../store/appStore';
 import { Card, cx, EmptyState, StatusBadge } from '../../components/ui/primitives';
@@ -40,7 +41,7 @@ export function ShiftsAndHistory({ employee }: { employee: Employee }) {
                   <div>
                     <p className="text-sm font-medium">{r.type}</p>
                     <p className="text-xs text-slate-500">
-                      {formatDate(r.startDate)}{r.endDate !== r.startDate && ` → ${formatDate(r.endDate)}`}
+                      {formatDate(r.startDate)}{r.endDate !== r.startDate && ` → ${formatDate(r.endDate)}`}{r.partial && ` · ${partialLabel(r.partial)}`}
                       {r.notes && ` · ${r.notes}`}
                     </p>
                   </div>

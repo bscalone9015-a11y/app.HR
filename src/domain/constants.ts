@@ -59,6 +59,9 @@ export const SPECIAL_LEAVES: LeaveType[] = [
   'Permesso Studio',
 ];
 
+/** Causali che si possono chiedere anche a ore (uscita anticipata / entrata posticipata) */
+export const HOURLY_LEAVES: LeaveType[] = ['Permesso ROL', 'Legge 104/92', 'Permesso Studio', 'Donazione Sangue'];
+
 /** Causali che scalano un saldo del lavoratore */
 export const BALANCE_FOR_LEAVE: Partial<Record<LeaveType, 'vacationHours' | 'rolHours' | 'law104Hours'>> = {
   Ferie: 'vacationHours',

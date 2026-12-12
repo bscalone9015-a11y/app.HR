@@ -9,6 +9,7 @@ import {
   ANOMALY_KINDS,
   JUSTIFICATION_REASONS,
   LEAVE_TYPES,
+  PARTIAL_MODES,
   SHIFT_CODES,
   WEEK_DAYS,
 } from '../src/domain/types';
@@ -35,6 +36,8 @@ export const leaveSchema = z.object({
   startDate: isoDate,
   endDate: isoDate,
   notes: z.string().max(500).default(''),
+  /** Permesso a ore: uscita anticipata o entrata posticipata, in un solo giorno */
+  partial: z.object({ mode: z.enum(PARTIAL_MODES), hours: z.number().int().min(1).max(7) }).optional(),
 });
 
 export const decisionSchema = z.object({ decision: z.enum(['Approvato', 'Rifiutato']) });
