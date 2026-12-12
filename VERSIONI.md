@@ -82,6 +82,9 @@ Riporta davvero l'app alla v1.12.0: il codice torna com'era, con un nuovo commit
 
 **App mobile: pagina a grandezza naturale e ponte nativo Android** · 2026-12-12
 
+> Numero sbagliato: è uscita **dopo** la v1.15.0 (che non aveva il tag, solo il branch `versione/v1.15.0`) e contiene
+> già tutto della v1.15.0 più queste correzioni. Il tag non si sposta: la stessa versione con il numero giusto è la v1.15.1.
+
 - Parole chiave: `viewport-mobile`, `app-mobile`
 - Branch: `feature/viewport-mobile`
 - Modifiche:
