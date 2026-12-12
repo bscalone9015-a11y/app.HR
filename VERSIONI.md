@@ -54,6 +54,7 @@ Riporta davvero l'app alla v1.12.0: il codice torna com'era, con un nuovo commit
 <!-- tabella:inizio -->
 | Versione | Data | Titolo | Parole chiave | Branch |
 |---|---|---|---|---|
+| [v1.15.1](#v1151) | 2026-12-12 | App mobile corretta: pagina a grandezza naturale, ponte Android e numero di versione | `numero-versione` `viewport-mobile` `app-mobile` | `feature/numero-versione` |
 | [v1.14.2](#v1142) | 2026-12-12 | App mobile: pagina a grandezza naturale e ponte nativo Android | `viewport-mobile` `app-mobile` | `feature/viewport-mobile` |
 | [v1.15.0](#v1150) | 2026-12-10 | App Android e iOS | `app-mobile` | `feature/app-mobile` |
 | [v1.14.1](#v1141) | 2026-12-08 | Pubblicazione dei tag dal computer | `tag` `pubblica-tag` | `feature/pubblica-tag` |
@@ -77,6 +78,20 @@ Riporta davvero l'app alla v1.12.0: il codice torna com'era, con un nuovo commit
 ## Dettagli
 
 <!-- dettagli -->
+
+### v1.15.1
+
+**App mobile corretta: pagina a grandezza naturale, ponte Android e numero di versione** · 2026-12-12
+
+- Parole chiave: `numero-versione`, `viewport-mobile`, `app-mobile`
+- Branch: `feature/numero-versione`
+- Modifiche:
+  - manutenzione(app-mobile): collega il progetto EAS e allinea il nome nel lockfile
+  - correggi(viewport-mobile): demo a grandezza naturale sul telefono (meta viewport e charset)
+  - correggi(viewport-mobile): ponte nativo Android (impronta, luminosità badge, vibrazione)
+  - correggi(numero-versione): il rilascio parte dalla versione più alta, anche senza tag
+  - docs(numero-versione): nota sulla v1.14.2 numerata dopo la v1.15.0
+- Tornare a questa versione: `npm run ripristina -- v1.15.1`
 
 ### v1.14.2
 
