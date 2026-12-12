@@ -54,6 +54,7 @@ Riporta davvero l'app alla v1.12.0: il codice torna com'era, con un nuovo commit
 <!-- tabella:inizio -->
 | Versione | Data | Titolo | Parole chiave | Branch |
 |---|---|---|---|---|
+| [v1.15.3](#v1153) | 2026-12-12 | Aggiornati expo ed expo-dev-client | `aggiorna-expo` | `feature/aggiorna-expo` |
 | [v1.15.2](#v1152) | 2026-12-12 | Testi della biometria corretti nell'app mobile | `testi-biometria` | `feature/testi-biometria` |
 | [v1.15.1](#v1151) | 2026-12-12 | App mobile corretta: pagina a grandezza naturale, ponte Android e numero di versione | `numero-versione` `viewport-mobile` `app-mobile` | `feature/numero-versione` |
 | [v1.14.2](#v1142) | 2026-12-12 | App mobile: pagina a grandezza naturale e ponte nativo Android | `viewport-mobile` `app-mobile` | `feature/viewport-mobile` |
@@ -79,6 +80,16 @@ Riporta davvero l'app alla v1.12.0: il codice torna com'era, con un nuovo commit
 ## Dettagli
 
 <!-- dettagli -->
+
+### v1.15.3
+
+**Aggiornati expo ed expo-dev-client** · 2026-12-12
+
+- Parole chiave: `aggiorna-expo`
+- Branch: `feature/aggiorna-expo`
+- Modifiche:
+  - manutenzione(aggiorna-expo): expo 58.1.3 ed expo-dev-client 58.0.23
+- Tornare a questa versione: `npm run ripristina -- v1.15.3`
 
 ### v1.15.2
 
