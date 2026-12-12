@@ -54,6 +54,7 @@ Riporta davvero l'app alla v1.12.0: il codice torna com'era, con un nuovo commit
 <!-- tabella:inizio -->
 | Versione | Data | Titolo | Parole chiave | Branch |
 |---|---|---|---|---|
+| [v1.16.0](#v1160) | 2026-12-12 | Correzioni app: scorrimento fluido, pulsante Indietro, permessi a ore, ricerca nelle timbrature | `correzioni-app` | `feature/correzioni-app` |
 | [v1.15.3](#v1153) | 2026-12-12 | Aggiornati expo ed expo-dev-client | `aggiorna-expo` | `feature/aggiorna-expo` |
 | [v1.15.2](#v1152) | 2026-12-12 | Testi della biometria corretti nell'app mobile | `testi-biometria` | `feature/testi-biometria` |
 | [v1.15.1](#v1151) | 2026-12-12 | App mobile corretta: pagina a grandezza naturale, ponte Android e numero di versione | `numero-versione` `viewport-mobile` `app-mobile` | `feature/numero-versione` |
@@ -80,6 +81,20 @@ Riporta davvero l'app alla v1.12.0: il codice torna com'era, con un nuovo commit
 ## Dettagli
 
 <!-- dettagli -->
+
+### v1.16.0
+
+**Correzioni app: scorrimento fluido, pulsante Indietro, permessi a ore, ricerca nelle timbrature** · 2026-12-12
+
+- Parole chiave: `correzioni-app`
+- Branch: `feature/correzioni-app`
+- Modifiche:
+  - correggi(correzioni-app): scorrimento fluido su iPhone (inerzia della WebView) e niente sfocatura dietro intestazione e finestre
+  - migliora(correzioni-app): pulsante "Indietro" blu con scritta bianca al posto di "Home" nelle pagine
+  - nuovo(correzioni-app): permessi a ore (uscita anticipata o entrata posticipata) con orario calcolato dal turno
+  - migliora(correzioni-app): timbrature HR, elenco con i soli nomi e ricerca scrivendo il nome
+  - manutenzione(correzioni-app): il rilascio aggiorna anche la versione dell'app mobile (app.json e package.json)
+- Tornare a questa versione: `npm run ripristina -- v1.16.0`
 
 ### v1.15.3
 
