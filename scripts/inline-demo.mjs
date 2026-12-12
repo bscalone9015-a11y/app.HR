@@ -8,7 +8,11 @@ const css = [...html.matchAll(/<link rel="stylesheet"[^>]*href="\.\/([^"]+)"[^>]
 const js = [...html.matchAll(/<script type="module"[^>]*src="\.\/([^"]+)"[^>]*><\/script>/g)].map((m) => readFileSync(join(dir, m[1]), 'utf8')).join('\n');
 const body = html.match(/<body[^>]*>([\s\S]*?)<\/body>/)?.[1].replace(/<script[\s\S]*?<\/script>/g, '').trim() ?? '';
 
-const out = `<title>WorkShift Pro Demo</title>
+// charset e viewport servono quando il file è aperto da solo (app Android/iOS, browser del telefono):
+// senza viewport la pagina viene disegnata larga come un desktop e appare rimpicciolita
+const out = `<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WorkShift Pro Demo</title>
 <meta name="theme-color" content="#0f172a">
 <style>
 body{background:#f8fafc;color:#0f172a}
