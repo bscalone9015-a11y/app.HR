@@ -111,7 +111,9 @@ const flag = (name) => {
 /** Righe finali aggiunte ai commit di rilascio (es. firme), una per riga */
 const trailers = () => (process.env.VERSIONI_TRAILER ? `\n\n${process.env.VERSIONI_TRAILER.trim()}` : '');
 
-const lastTag = () => tryGit('describe', '--tags', '--abbrev=0', '--match', 'v[0-9]*') || allVersions()[0]?.v || '';
+// la versione più alta tra tag e branch versione/…: le versioni pubblicate da una sessione cloud hanno solo il branch
+// (git describe vedeva solo i tag e ripartiva da una versione vecchia: così è nata la v1.14.2 dopo la v1.15.0)
+const lastTag = () => allVersions()[0]?.v || '';
 const bump = (tag, tipo) => {
   const [maj, min, pat] = (tag || 'v0.0.0').slice(1).split('.').map(Number);
   if (tipo === 'major') return `v${maj + 1}.0.0`;
