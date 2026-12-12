@@ -122,12 +122,20 @@ const bump = (tag, tipo) => {
 };
 
 function setPackageVersion(v) {
-  for (const f of ['package.json', 'package-lock.json']) {
+  // anche l'app mobile (Expo Go, dev client, build EAS) porta lo stesso numero di versione;
+  // i numeri di build (versionCode / buildNumber) li incrementa EAS (appVersionSource: remote)
+  for (const f of ['package.json', 'package-lock.json', 'mobile/package.json', 'mobile/package-lock.json']) {
     if (!existsSync(f)) continue;
     const j = JSON.parse(readFileSync(f, 'utf8'));
     j.version = v.slice(1);
     if (j.packages?.['']) j.packages[''].version = v.slice(1);
     writeFileSync(f, `${JSON.stringify(j, null, 2)}\n`);
+  }
+  const appJson = 'mobile/app.json';
+  if (existsSync(appJson)) {
+    // solo il campo version, senza riformattare il resto del file
+    const s = readFileSync(appJson, 'utf8');
+    writeFileSync(appJson, s.replace(/("expo"\s*:\s*\{[\s\S]*?"version"\s*:\s*")[^"]*(")/, `$1${v.slice(1)}$2`));
   }
 }
 
