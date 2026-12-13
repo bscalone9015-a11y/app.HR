@@ -118,9 +118,26 @@ function sslFor(url: URL, caPath = process.env.DATABASE_CA_CERT): pg.PoolConfig[
   return { rejectUnauthorized: false };
 }
 
+/**
+ * Legge DATABASE_URL accettando anche password con simboli (? # / @ % …) scritte così come sono:
+ * la password viene codificata prima di interpretare l'indirizzo. Una password già codificata resta uguale.
+ */
+export function parseDbUrl(connectionString: string): URL {
+  const m = /^([a-z][a-z0-9+.-]*:\/\/)([^:/@]*):(.*)@([^@]*)$/i.exec(connectionString.trim());
+  if (!m) return new URL(connectionString.trim());
+  const [, scheme = '', user = '', password = '', rest = ''] = m;
+  let plain = password;
+  try {
+    plain = decodeURIComponent(password);
+  } catch {
+    // contiene un % che non è una codifica: la password è scritta in chiaro
+  }
+  return new URL(`${scheme}${user}:${encodeURIComponent(plain)}@${rest}`);
+}
+
 /** Apre il database Supabase indicato da DATABASE_URL e applica lo schema */
 export async function openPostgres(connectionString: string, opts: { max?: number } = {}): Promise<Db> {
-  const url = new URL(connectionString);
+  const url = parseDbUrl(connectionString);
   const ssl = sslFor(url);
   // l'SSL lo decidono le opzioni qui sopra, non i parametri della stringa
   for (const k of ['sslmode', 'sslrootcert', 'sslcert', 'sslkey']) url.searchParams.delete(k);
@@ -151,7 +168,7 @@ export async function openPostgres(connectionString: string, opts: { max?: numbe
 /** Descrizione della connessione senza credenziali, per i log */
 export function describeUrl(connectionString: string): string {
   try {
-    const u = new URL(connectionString);
+    const u = parseDbUrl(connectionString);
     return `postgres://${u.username ? `${decodeURIComponent(u.username)}@` : ''}${u.hostname}:${u.port || 5432}${u.pathname}`;
   } catch {
     return 'postgres (indirizzo non valido)';
