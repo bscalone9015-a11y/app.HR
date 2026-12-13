@@ -1,6 +1,6 @@
 {
   "name": "workshift-pro-mobile",
-  "version": "1.17.0",
+  "version": "1.18.0",
   "main": "index.ts",
   "dependencies": {
     "expo": "~58.1.3",

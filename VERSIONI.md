@@ -54,6 +54,7 @@ Riporta davvero l'app alla v1.12.0: il codice torna com'era, con un nuovo commit
 <!-- tabella:inizio -->
 | Versione | Data | Titolo | Parole chiave | Branch |
 |---|---|---|---|---|
+| [v1.18.0](#v1180) | 2026-12-13 | App su iPhone collegata al database Supabase | `app-supabase` | `feature/app-supabase` |
 | [v1.17.0](#v1170) | 2026-12-13 | Database Supabase (PostgreSQL) per il server | `supabase` | `feature/supabase` |
 | [v1.16.0](#v1160) | 2026-12-12 | Correzioni app: scorrimento fluido, pulsante Indietro, permessi a ore, ricerca nelle timbrature | `correzioni-app` | `feature/correzioni-app` |
 | [v1.15.3](#v1153) | 2026-12-12 | Aggiornati expo ed expo-dev-client | `aggiorna-expo` | `feature/aggiorna-expo` |
@@ -82,6 +83,16 @@ Riporta davvero l'app alla v1.12.0: il codice torna com'era, con un nuovo commit
 ## Dettagli
 
 <!-- dettagli -->
+
+### v1.18.0
+
+**App su iPhone collegata al database Supabase** · 2026-12-13
+
+- Parole chiave: `app-supabase`
+- Branch: `feature/app-supabase`
+- Modifiche:
+  - nuovo(app-supabase): l'app mobile si collega al server WorkShift Pro su Supabase con EXPO_PUBLIC_SERVER_URL e npm run server:telefono
+- Tornare a questa versione: `npm run ripristina -- v1.18.0`
 
 ### v1.17.0
 
