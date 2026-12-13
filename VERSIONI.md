@@ -54,6 +54,7 @@ Riporta davvero l'app alla v1.12.0: il codice torna com'era, con un nuovo commit
 <!-- tabella:inizio -->
 | Versione | Data | Titolo | Parole chiave | Branch |
 |---|---|---|---|---|
+| [v1.19.0](#v1190) | 2026-12-13 | Registro giornaliero e timbrature registrate ogni giorno su Supabase, tabelle in SQL | `registro-giornaliero` `app-supabase` | `feature/registro-giornaliero` |
 | [v1.18.0](#v1180) | 2026-12-13 | App su iPhone collegata al database Supabase | `app-supabase` | `feature/app-supabase` |
 | [v1.17.0](#v1170) | 2026-12-13 | Database Supabase (PostgreSQL) per il server | `supabase` | `feature/supabase` |
 | [v1.16.0](#v1160) | 2026-12-12 | Correzioni app: scorrimento fluido, pulsante Indietro, permessi a ore, ricerca nelle timbrature | `correzioni-app` | `feature/correzioni-app` |
@@ -83,6 +84,16 @@ Riporta davvero l'app alla v1.12.0: il codice torna com'era, con un nuovo commit
 ## Dettagli
 
 <!-- dettagli -->
+
+### v1.19.0
+
+**Registro giornaliero e timbrature registrate ogni giorno su Supabase, tabelle in SQL** · 2026-12-13
+
+- Parole chiave: `registro-giornaliero`, `app-supabase`
+- Branch: `feature/registro-giornaliero`
+- Modifiche:
+  - nuovo(app-supabase): registro giornaliero per dipendente e giorno, timbrature registrate dal database ogni 10 minuti (pg_cron) e schema in file SQL per Supabase/GitHub
+- Tornare a questa versione: `npm run ripristina -- v1.19.0`
 
 ### v1.18.0
 
