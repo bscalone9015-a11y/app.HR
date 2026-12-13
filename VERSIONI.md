@@ -54,6 +54,7 @@ Riporta davvero l'app alla v1.12.0: il codice torna com'era, con un nuovo commit
 <!-- tabella:inizio -->
 | Versione | Data | Titolo | Parole chiave | Branch |
 |---|---|---|---|---|
+| [v1.17.0](#v1170) | 2026-12-13 | Database Supabase (PostgreSQL) per il server | `supabase` | `feature/supabase` |
 | [v1.16.0](#v1160) | 2026-12-12 | Correzioni app: scorrimento fluido, pulsante Indietro, permessi a ore, ricerca nelle timbrature | `correzioni-app` | `feature/correzioni-app` |
 | [v1.15.3](#v1153) | 2026-12-12 | Aggiornati expo ed expo-dev-client | `aggiorna-expo` | `feature/aggiorna-expo` |
 | [v1.15.2](#v1152) | 2026-12-12 | Testi della biometria corretti nell'app mobile | `testi-biometria` | `feature/testi-biometria` |
@@ -81,6 +82,17 @@ Riporta davvero l'app alla v1.12.0: il codice torna com'era, con un nuovo commit
 ## Dettagli
 
 <!-- dettagli -->
+
+### v1.17.0
+
+**Database Supabase (PostgreSQL) per il server** · 2026-12-13
+
+- Parole chiave: `supabase`
+- Branch: `feature/supabase`
+- Modifiche:
+  - nuovo(supabase): database PostgreSQL su Supabase accanto a SQLite, strato dati asincrono
+  - correggi(supabase): DATABASE_URL accetta password con simboli come ? ! @ # senza codificarle a mano
+- Tornare a questa versione: `npm run ripristina -- v1.17.0`
 
 ### v1.16.0
 
