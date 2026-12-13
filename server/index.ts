@@ -58,7 +58,33 @@ if ((await repo.userCount(db)) === 0) {
   }
 }
 
-const app = await createApp({ db, demo, staticDir: production ? resolve('dist') : undefined, reminderIntervalMs: 30_000, simulate: demo && process.env.SIMULATE_SHIFTS === '1' });
+// Timbrature demo di ogni giorno. Con Supabase le registra il database stesso ogni 10 minuti (pg_cron),
+// anche a server spento: attiva di default in modalità demo, SIMULATE_SHIFTS=0 per spegnerla.
+// Con SQLite le genera il server mentre è acceso, solo con SIMULATE_SHIFTS=1.
+const postgres = db.dialect === 'postgres';
+if (postgres) {
+  const on = demo && process.env.SIMULATE_SHIFTS !== '0';
+  try {
+    const r = await db.get<{ stato: string }>('SELECT workshift.imposta_simulazione(?) AS stato', on);
+    if (on) {
+      const n = await db.get<{ n: number }>('SELECT workshift.simula_timbrature() AS n');
+      console.log(`[db] registrazione automatica delle timbrature: ${r?.stato} — aggiornate ora: ${n?.n ?? 0}`);
+    } else {
+      console.log(`[db] registrazione automatica delle timbrature: ${r?.stato}`);
+    }
+  } catch (err) {
+    console.error('[db] registrazione automatica non impostata:', err instanceof Error ? err.message : err);
+  }
+}
+
+const app = await createApp({
+  db,
+  demo,
+  staticDir: production ? resolve('dist') : undefined,
+  reminderIntervalMs: 30_000,
+  simulate: !postgres && demo && process.env.SIMULATE_SHIFTS === '1',
+  watchDatabase: postgres,
+});
 const server = app.listen(port, () => {
   console.log(`[server] WorkShift Pro su http://localhost:${port} — db: ${label} — TZ ${process.env.TZ}${demo ? ' — MODALITÀ DEMO' : ''}`);
 });

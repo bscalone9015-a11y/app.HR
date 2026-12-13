@@ -68,6 +68,11 @@ export interface AppOptions {
   limiter?: LoginLimiter;
   /** Ogni quanti ms controllare i promemoria turno (0 = disattivato, es. nei test) */
   reminderIntervalMs?: number;
+  /**
+   * Controlla anche le timbrature scritte da altri nel database (es. la registrazione automatica
+   * di Supabase con pg_cron): se cambiano, i client aperti si aggiornano.
+   */
+  watchDatabase?: boolean;
 }
 
 const PUBLIC_API = new Set(['/api/health', '/api/auth/config', '/api/auth/login', '/api/auth/biometric/login-options', '/api/auth/biometric/login']);
@@ -91,7 +96,7 @@ function catchAsync(app: express.Express) {
   }
 }
 
-export async function createApp({ db, clock = () => new Date(), demo = false, staticDir, limiter = new LoginLimiter(), reminderIntervalMs = 0, simulate = false }: AppOptions) {
+export async function createApp({ db, clock = () => new Date(), demo = false, staticDir, limiter = new LoginLimiter(), reminderIntervalMs = 0, simulate = false, watchDatabase = false }: AppOptions) {
   const services = createServices(db, clock);
   // capi creati con versioni precedenti: scheda lavoratore indiretta (codice dipendente, tornello)
   await transaction(db, async () => await linkAllLeads(db, clock().toISOString()));
@@ -113,11 +118,27 @@ export async function createApp({ db, clock = () => new Date(), demo = false, st
   };
   const actorOf = (res: Response) => res.locals.user as SessionUser;
 
+  /** Impronta delle timbrature recenti: cambia quando qualcuno (anche fuori dal server) le aggiorna */
+  let lastPrint: string | undefined;
+  const attendancePrint = async () => {
+    const row = await db.get<{ n: unknown; i: unknown; t: unknown; o: unknown }>(
+      'SELECT COUNT(*) AS n, COUNT(turnstile_in) AS i, COUNT(totem_in) AS t, COUNT(turnstile_out) AS o FROM attendance WHERE date >= ?',
+      toISODate(new Date(clock().getTime() - 7 * 86_400_000)),
+    );
+    return `${Number(row?.n)}|${Number(row?.i)}|${Number(row?.t)}|${Number(row?.o)}`;
+  };
+
   /** Promemoria turno: se ne crea qualcuno, i client si aggiornano e lo mostrano */
   const runReminders = async () => {
     try {
       const sims = simulate ? await simulateShifts(db, clock()) : 0;
-      if (await services.runShiftReminders() + sims > 0) {
+      let external = 0;
+      if (watchDatabase) {
+        const print = await attendancePrint();
+        if (lastPrint !== undefined && print !== lastPrint) external = 1;
+        lastPrint = print;
+      }
+      if (await services.runShiftReminders() + sims + external > 0) {
         version++;
         broadcast();
       }

@@ -122,7 +122,7 @@ l'account HR iniziale, che poi crea gli altri da **Utenti & Accessi**.
 | `DATABASE_PATH` | `data/workshift.db` | Percorso del file SQLite, usato senza `DATABASE_URL` (`:memory:` per un DB volatile) |
 | `APP_TIMEZONE` | `Europe/Rome` | Fuso per orari di timbratura e "oggi" |
 | `DEMO_MODE` | `true` in sviluppo, `false` in produzione | Dati e account demo, reset demo |
-| `SIMULATE_SHIFTS` | — | `1` (solo in demo): il simulatore genera le timbrature del reparto turno per turno, come fa la demo nel browser |
+| `SIMULATE_SHIFTS` | — | Solo in demo. Con SQLite: `1` fa generare al server le timbrature del reparto turno per turno, come fa la demo nel browser. Con Supabase la registrazione automatica nel database (pg_cron) è attiva di default: `0` la spegne |
 | `ADMIN_USERNAME` / `ADMIN_PASSWORD` | — | Account HR iniziale se non esistono utenti (obbligatori fuori demo) |
 | `NODE_ENV` | — | `production` fa servire anche il client compilato da `dist/` |
 
@@ -333,6 +333,25 @@ ogni modifica allo schema è una nuova migrazione sia in `MIGRATIONS` (SQLite) s
 (il test `server/schema.test.ts` verifica che i due schemi coincidano). Le tabelle hanno la Row Level Security
 attiva senza policy: l'API pubblica di Supabase non vi accede, solo il server. Le transazioni sono una alla volta
 (advisory lock), come in SQLite. I test girano su entrambi i motori: `app.pg.test.ts` usa PGlite, PostgreSQL in memoria.
+
+**Tabelle in SQL per Supabase e GitHub:** la cartella `supabase/migrations` contiene lo schema completo in file SQL
+(uno per versione, generati da `PG_MIGRATIONS` con `npm run db:sql`; il test controlla che siano aggiornati).
+Si possono eseguire più volte, anche su un database già preparato dal server, e registrano la versione in
+`schema_migrations`: li usa l'integrazione GitHub di Supabase (Project Settings → Integrations → GitHub,
+cartella `supabase`) oppure si incollano nello SQL Editor.
+
+**Registro giornaliero:** la vista `registro_giornaliero` (in Supabase: Table Editor → Views) mostra per ogni
+dipendente e ogni giorno, da 7 giorni fa a 60 giorni avanti, turno previsto e orario, richiesta (approvata o in attesa),
+timbrature di tornello e totem e lo stato (Presente, In servizio, Assente, Assente: Ferie…, Riposo, Programmato…).
+I turni sono settimanali (tabella `shifts`), quindi valgono per tutti i giorni futuri; le richieste future restano
+in `leave_requests` con le loro date.
+
+**Timbrature registrate ogni giorno (demo):** con Supabase in modalità demo il server, all'avvio, attiva un job
+pg_cron (`workshift-timbrature`) che ogni 10 minuti esegue `workshift.simula_timbrature()` nel database: tornello,
+totem e uscita di ogni lavoratore in turno, con qualche ritardo e assenza, saltando chi ha ferie o malattia approvate
+e senza toccare le timbrature vere (il lavoratore demo `emp-89421` timbra solo dall'app). Funziona anche a server spento.
+`SIMULATE_SHIFTS=0` in `.env` lo disattiva al successivo avvio. Le funzioni stanno nello schema privato `workshift`,
+non raggiungibile dall'API pubblica.
 
 **App sul telefono collegata a Supabase:** `npm run server:telefono` costruisce l'app web e avvia il server
 (porta 3001) raggiungibile dal Wi-Fi di casa, e scrive in `mobile/.env` l'indirizzo `EXPO_PUBLIC_SERVER_URL`.

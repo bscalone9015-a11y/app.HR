@@ -962,7 +962,7 @@ describe('infrastruttura', () => {
       await first.close();
       const second = openDatabase(path);
       expect((second.raw.prepare('SELECT COUNT(*) AS n FROM users').get() as { n: number }).n).toBeGreaterThan(25);
-      expect((second.raw.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(12);
+      expect((second.raw.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(MIGRATIONS.length);
       await second.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -983,7 +983,7 @@ describe('infrastruttura', () => {
         INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES ('t1', 'u1', '2026-12-01', '2099-01-01');`);
       old.close();
       const migrated = openDatabase(path);
-      expect((migrated.raw.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(12);
+      expect((migrated.raw.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(MIGRATIONS.length);
       expect((await repo.requests(migrated)).map((r) => [r.id, r.status])).toEqual([['r1', 'Rifiutato (Auto 10%)']]);
       // v6: mansione rinominata in reparti e listone
       expect((await repo.departments(migrated))[0]).toEqual({ id: 'OFFICE', lead: 'Lead', roles: ['Operatore Pressa Taglio', 'Altro'], stations: [] });
