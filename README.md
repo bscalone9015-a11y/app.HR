@@ -334,6 +334,11 @@ ogni modifica allo schema è una nuova migrazione sia in `MIGRATIONS` (SQLite) s
 attiva senza policy: l'API pubblica di Supabase non vi accede, solo il server. Le transazioni sono una alla volta
 (advisory lock), come in SQLite. I test girano su entrambi i motori: `app.pg.test.ts` usa PGlite, PostgreSQL in memoria.
 
+**App sul telefono collegata a Supabase:** `npm run server:telefono` costruisce l'app web e avvia il server
+(porta 3001) raggiungibile dal Wi-Fi di casa, e scrive in `mobile/.env` l'indirizzo `EXPO_PUBLIC_SERVER_URL`.
+Poi in `mobile/` riavvia Expo (`npx expo start --go --clear`): l'app su Expo Go apre il server invece della demo.
+Il PC deve restare acceso e sullo stesso Wi-Fi del telefono; per usarla ovunque il server va pubblicato online (HTTPS).
+
 ## App Android e iOS
 
 La cartella [`mobile/`](mobile/README.md) contiene l'app nativa (React Native + Expo) con accesso Face ID / impronta,

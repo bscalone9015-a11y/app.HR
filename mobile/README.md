@@ -12,6 +12,12 @@ App nativa (React Native + Expo SDK 58) che contiene la demo di WorkShift Pro e 
 La demo web viene costruita dalla cartella principale e impacchettata nell'app (`assets/web/workshift.html`,
 generato da `npm run sync`): l'app funziona **senza server e senza Internet**, con i dati salvati sul telefono.
 
+**Con il database (Supabase):** se `mobile/.env` contiene `EXPO_PUBLIC_SERVER_URL` (es. `http://192.168.1.17:3001`)
+l'app carica l'interfaccia dal server WorkShift Pro, che legge e scrive sul database; Face ID, luminosità del badge
+e vibrazioni restano attive. Dalla cartella principale `npm run server:telefono` avvia il server e scrive il file;
+poi riavvia Expo con `npx expo start --go --clear`. Senza quella riga l'app torna alla demo impacchettata.
+Se il server non risponde l'app mostra "Server non raggiungibile" con il pulsante Riprova.
+
 ## Android con Android Studio (Windows)
 
 Una volta sola: in Android Studio apri **More Actions → Virtual Device Manager** e crea un emulatore (es. Pixel 8),

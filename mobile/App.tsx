@@ -1,6 +1,9 @@
 // WorkShift Pro — app Android / iOS.
-// Guscio nativo che carica la demo web impacchettata (assets/web/workshift.html) in una WebView
-// e le offre le funzioni del telefono tramite un piccolo ponte di messaggi (vedi src/lib/native.ts lato web).
+// Guscio nativo che carica in una WebView l'app web e le offre le funzioni del telefono tramite un piccolo
+// ponte di messaggi (vedi src/lib/native.ts lato web). Due modalità:
+// - con EXPO_PUBLIC_SERVER_URL (mobile/.env, scritto da "npm run server:telefono") carica l'app dal server
+//   WorkShift Pro, che legge e scrive sul database (Supabase);
+// - senza, la demo impacchettata (assets/web/workshift.html) con i dati salvati sul telefono.
 import { Asset } from 'expo-asset';
 import * as Brightness from 'expo-brightness';
 import Constants from 'expo-constants';
@@ -10,15 +13,22 @@ import * as SecureStore from 'expo-secure-store';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, BackHandler, Linking, Platform, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, BackHandler, Linking, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { WebView as RNWebView, type WebViewMessageEvent, type WebViewNavigation, type WebViewProps } from 'react-native-webview';
 
 // le tipizzazioni della libreria (classe generica con P = undefined) non combaciano con TypeScript 6: alias tipizzato
-type WebViewHandle = Pick<RNWebView, 'goBack' | 'injectJavaScript'>;
+type WebViewHandle = Pick<RNWebView, 'goBack' | 'injectJavaScript' | 'reload'>;
 const WebView = RNWebView as unknown as React.ComponentType<WebViewProps & { ref?: React.Ref<WebViewHandle> }>;
 
 void SplashScreen.preventAutoHideAsync();
+
+/** Server WorkShift Pro (es. http://192.168.1.17:3001); vuoto = demo senza server */
+const SERVER_URL = (process.env.EXPO_PUBLIC_SERVER_URL ?? '').trim().replace(/\/+$/, '');
+const SERVER_ORIGIN = /^https?:\/\/[^/?#]+/i.exec(SERVER_URL)?.[0] ?? '';
+const fromServer = (url: string) => !!SERVER_ORIGIN && (url === SERVER_ORIGIN || url.startsWith(`${SERVER_ORIGIN}/`));
+/** Pagine a cui è permesso il ponte con il telefono: la demo impacchettata o il proprio server */
+const trusted = (url: string) => url.startsWith('file://') || fromServer(url);
 
 const BIO_KEY = 'wsp_bio_credentials';
 const BIO_META = 'wsp_bio_meta';
@@ -109,11 +119,15 @@ export default function App() {
   useEffect(() => {
     (async () => {
       try {
-        const [asset] = await Asset.loadAsync(require('./assets/web/workshift.html'));
         const bio = await handlers['bio.status']({});
         const info = { platform: Platform.OS, appVersion: Constants.expoConfig?.version ?? '', biometric: bio };
         setNative(`window.__WSP_NATIVE__ = ${JSON.stringify(info)}; true;`);
-        setUri(asset.localUri ?? asset.uri);
+        if (SERVER_URL) {
+          setUri(`${SERVER_URL}/`);
+        } else {
+          const [asset] = await Asset.loadAsync(require('./assets/web/workshift.html'));
+          setUri(asset.localUri ?? asset.uri);
+        }
       } catch (err) {
         setFailure(err instanceof Error ? err.message : String(err));
         void SplashScreen.hideAsync();
@@ -130,10 +144,10 @@ export default function App() {
   }, []);
 
   const onMessage = useCallback(async (e: WebViewMessageEvent) => {
-    // solo la demo impacchettata (file://) può usare il ponte. Su Android l'url del messaggio arriva vuoto
+    // solo la demo impacchettata (file://) o il proprio server possono usare il ponte. Su Android l'url del messaggio arriva vuoto
     // o "null" per le pagine file://: in quel caso vale l'url della pagina visto negli eventi di navigazione
     const from = /^[a-z][a-z0-9+.-]*:/i.test(e.nativeEvent.url ?? '') ? e.nativeEvent.url : pageUrl.current;
-    if (!from.startsWith('file://')) return;
+    if (!trusted(from)) return;
     let msg: { id?: string; type?: string; payload?: unknown };
     try { msg = JSON.parse(e.nativeEvent.data); } catch { return; }
     const handler = msg.type ? handlers[msg.type] : undefined;
@@ -157,7 +171,7 @@ export default function App() {
           <WebView
             ref={web}
             source={{ uri }}
-            originWhitelist={['file://*', 'about:*', 'blob:*', 'data:*']}
+            originWhitelist={['file://*', 'about:*', 'blob:*', 'data:*', ...(SERVER_ORIGIN ? [SERVER_ORIGIN] : [])]}
             allowFileAccess
             allowFileAccessFromFileURLs
             allowingReadAccessToURL={uri.replace(/[^/]+$/, '')}
@@ -167,11 +181,21 @@ export default function App() {
             onMessage={onMessage}
             onNavigationStateChange={(s: WebViewNavigation) => { canGoBack.current = s.canGoBack; pageUrl.current = s.url; }}
             onShouldStartLoadWithRequest={(req: WebViewNavigation) => {
-              if (/^(file|about|blob|data):/.test(req.url)) return true;
+              if (/^(file|about|blob|data):/.test(req.url) || fromServer(req.url)) return true;
               void Linking.openURL(req.url); // tel:, mailto:, link esterni → app di sistema
               return false;
             }}
             onLoadEnd={() => void SplashScreen.hideAsync()}
+            renderError={(_domain, _code, description) => (
+              <View style={styles.center}>
+                <Text style={styles.title}>Server non raggiungibile</Text>
+                <Text style={styles.hint}>{SERVER_URL}{'\n'}{description}</Text>
+                <Text style={styles.hint}>Sul PC avvia "npm run server:telefono" e usa lo stesso Wi-Fi del telefono.</Text>
+                <Pressable style={styles.button} onPress={() => web.current?.reload()}>
+                  <Text style={styles.buttonText}>Riprova</Text>
+                </Pressable>
+              </View>
+            )}
             setSupportMultipleWindows={false}
             overScrollMode="never"
             bounces={false}
@@ -194,4 +218,8 @@ const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: '#f8fafc' },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24 },
   error: { color: '#b91c1c', textAlign: 'center' },
+  title: { fontSize: 18, fontWeight: '600', color: '#0f172a', marginBottom: 8 },
+  hint: { color: '#475569', textAlign: 'center', marginBottom: 12 },
+  button: { backgroundColor: '#0f766e', paddingHorizontal: 24, paddingVertical: 12, borderRadius: 10 },
+  buttonText: { color: '#fff', fontWeight: '600' },
 });
