@@ -54,6 +54,7 @@ Riporta davvero l'app alla v1.12.0: il codice torna com'era, con un nuovo commit
 <!-- tabella:inizio -->
 | Versione | Data | Titolo | Parole chiave | Branch |
 |---|---|---|---|---|
+| [v1.19.1](#v1191) | 2026-12-13 | Guida alla cartella supabase e integrazione GitHub | `github-supabase` | `feature/github-supabase` |
 | [v1.19.0](#v1190) | 2026-12-13 | Registro giornaliero e timbrature registrate ogni giorno su Supabase, tabelle in SQL | `registro-giornaliero` `app-supabase` | `feature/registro-giornaliero` |
 | [v1.18.0](#v1180) | 2026-12-13 | App su iPhone collegata al database Supabase | `app-supabase` | `feature/app-supabase` |
 | [v1.17.0](#v1170) | 2026-12-13 | Database Supabase (PostgreSQL) per il server | `supabase` | `feature/supabase` |
@@ -84,6 +85,16 @@ Riporta davvero l'app alla v1.12.0: il codice torna com'era, con un nuovo commit
 ## Dettagli
 
 <!-- dettagli -->
+
+### v1.19.1
+
+**Guida alla cartella supabase e integrazione GitHub** · 2026-12-13
+
+- Parole chiave: `github-supabase`
+- Branch: `feature/github-supabase`
+- Modifiche:
+  - docs(github-supabase): guida alla cartella supabase e all'integrazione GitHub di Supabase
+- Tornare a questa versione: `npm run ripristina -- v1.19.1`
 
 ### v1.19.0
 
