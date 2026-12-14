@@ -3,7 +3,7 @@ import { AbsenteeismMeter } from '../../components/AbsenteeismMeter';
 import { PageHeader, PageTiles } from '../../components/PageTiles';
 import { Card, cx, inputCls, StatTile } from '../../components/ui/primitives';
 import { can, isDeptLead, type Capability, type Role, type SessionUser } from '../../domain/permissions';
-import { ABSENCE_THRESHOLD } from '../../domain/constants';
+import { ABSENCE_THRESHOLD, JOB_ROLE_PENDING } from '../../domain/constants';
 import { detectOvertime, isAutoRejected } from '../../domain/rules';
 import type { DepartmentId } from '../../domain/types';
 import { useApp } from '../../store/appStore';
@@ -14,6 +14,7 @@ import { AnalyticsPanel } from './AnalyticsPanel';
 import { JustificationQueue, useDayIssues } from './JustificationQueue';
 import { MachinesLive } from './MachinesLive';
 import { ApprovalsPanel } from './ApprovalsPanel';
+import { AssignmentsPanel } from './AssignmentsPanel';
 import { DoubleCheckPanel } from './DoubleCheckPanel';
 import { HrPayrollPanel } from './HrPayrollPanel';
 import { OvertimePanel } from './OvertimePanel';
@@ -38,6 +39,7 @@ export const TABS = [
   { id: 'hr', label: 'HR & Paghe', cap: 'payroll.view', icon: '€', desc: 'Ore, voci paga ed esportazioni' },
   { id: 'analytics', label: 'Analytics', cap: 'analytics.view', icon: '📊', desc: 'Andamento assenze e presenze' },
   { id: 'users', label: 'Utenti & Accessi', cap: 'users.manage', icon: '🔑', desc: 'Crea, modifica ed elimina gli account' },
+  { id: 'assignments', label: 'Mansioni & Ruoli', cap: 'assignments.manage', icon: '🦺', desc: 'Affida mansioni e ruoli (antincendio, primo soccorso, carrellista…)' },
 ] as const satisfies readonly { id: string; label: string; cap: Capability; icon: string; desc: string; only?: readonly Role[] }[];
 type TabId = (typeof TABS)[number]['id'];
 export const isManagerPage = (id: string | null): id is TabId => TABS.some((t) => t.id === id);
@@ -68,7 +70,8 @@ export function ManagerView({ user, page = null, onOpen, title }: { user: Sessio
     const pendingJust = justifications.filter((j) => j.department === deptId && j.status === 'In attesa').length;
     const pendingOt = detectOvertime(employees, attendance, shifts, decisions).filter((o) => o.department === deptId && o.status === 'In attesa').length;
     const autoRejected = requests.filter((r) => r.department === deptId && isAutoRejected(r.status)).length;
-    return { approvals: (can(user, 'leave.decide') ? pendingReq : 0) + pendingJust, overtime: pendingOt, pendingReq, pendingJust, autoRejected };
+    const unassigned = employees.filter((e) => e.department === deptId && e.role === JOB_ROLE_PENDING).length;
+    return { unassigned, approvals: (can(user, 'leave.decide') ? pendingReq : 0) + pendingJust, overtime: pendingOt, pendingReq, pendingJust, autoRejected };
   }, [requests, justifications, employees, attendance, shifts, decisions, deptId, user]);
 
   // pulsante Attesa giustificativa: anomalie di oggi ancora da giustificare (si aggiorna da solo)
@@ -119,7 +122,7 @@ export function ManagerView({ user, page = null, onOpen, title }: { user: Sessio
       <PageTiles
         title={title ?? 'Gestione reparto'}
         onOpen={onOpen}
-        tiles={tabs.map((t) => ({ id: t.id, label: t.label, icon: t.icon, desc: t.desc, testId: `tab-${t.id}`, badge: t.id === 'approvals' ? counters.approvals : t.id === 'overtime' ? counters.overtime : t.id === 'waiting' ? waiting : 0 }))}
+        tiles={tabs.map((t) => ({ id: t.id, label: t.label, icon: t.icon, desc: t.desc, testId: `tab-${t.id}`, badge: t.id === 'approvals' ? counters.approvals : t.id === 'overtime' ? counters.overtime : t.id === 'waiting' ? waiting : t.id === 'assignments' ? counters.unassigned : 0 }))}
       />
     </div>
   );
@@ -143,6 +146,7 @@ export function ManagerView({ user, page = null, onOpen, title }: { user: Sessio
       {active === 'hr' && <HrPayrollPanel deptId={deptId} />}
       {active === 'analytics' && <AnalyticsPanel deptId={deptId} companyWide={allDepartments} />}
       {active === 'users' && <UsersPanel />}
+      {active === 'assignments' && <AssignmentsPanel department={department} user={user} />}
       {active === 'team' && <TeamPanel deptId={deptId} leadEmployeeId={user.employeeId} />}
       </div>
     </div>

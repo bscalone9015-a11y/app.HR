@@ -4,7 +4,7 @@
 // Il database è salvato nel browser e condiviso tra le schede aperte.
 // ---------------------------------------------------------------------------
 import type { z } from 'zod';
-import type { AuthConfig, MeResponse, MutationResponse, Snapshot } from '../src/domain/api';
+import type { AuthConfig, MeResponse, MutationResponse, RegisterResponse, Snapshot } from '../src/domain/api';
 import { buildPayrollCsv, buildPayrollJson } from '../src/domain/export';
 import { can, type Capability, type SessionUser } from '../src/domain/permissions';
 import { computeHrKpis } from '../src/domain/rules';
@@ -44,6 +44,10 @@ import {
   scanSchema,
   shiftSchema,
   updateUserSchema,
+  registerSchema,
+  safetyRoleSchema,
+  departmentRolesSchema,
+  emptySchema,
 } from '../server/schemas';
 import { linkAllLeads } from '../server/leads';
 import { AppError, createServices, type ServiceResult } from '../server/services';
@@ -203,8 +207,22 @@ export async function startDemoServer() {
     // ------------------------------------------------ pubbliche
     if (method === 'GET' && path === '/api/health') return json({ ok: true, version, time: clock().toISOString() });
     if (method === 'GET' && path === '/api/auth/config') {
-      const cfg: AuthConfig = { demo: true, demoPassword: DEMO_PASSWORD, demoAccounts: await demoAccountList(db) };
+      const cfg: AuthConfig = {
+        demo: true,
+        demoPassword: DEMO_PASSWORD,
+        demoAccounts: await demoAccountList(db),
+        registration: true,
+        departments: (await repo.departments(db)).map((d) => d.id),
+      };
       return json(cfg);
+    }
+    if (method === 'POST' && path === '/api/auth/register') {
+      const out = await services.registerWorker(parse(registerSchema, body));
+      const user = out.result as NonNullable<Awaited<ReturnType<typeof repo.user>>>;
+      const s = await transaction(db, async () => await createSession(db, user.id, clock()));
+      store.set(session, TOKEN_KEY, s.token);
+      changed();
+      return json({ user: toSessionUser(user), notice: out.notice } satisfies RegisterResponse, 201);
     }
     if (method === 'POST' && path === '/api/auth/login') {
       const { username, password } = parse(loginSchema, body);
@@ -212,7 +230,7 @@ export async function startDemoServer() {
       const key = `browser|${username}`;
       const wait = limiter.retryAfter(key, t.getTime());
       if (wait > 0) throw new AppError(429, 'Troppi tentativi', `Account temporaneamente bloccato: riprova tra ${Math.ceil(wait / 60)} minuti.`);
-      const user = await repo.userByUsername(db, username);
+      const user = await repo.userByLogin(db, username);
       const ok = user ? verifyPassword(password, user.passwordHash) : burnPasswordCheck(password);
       if (!user || !ok || !user.active) {
         limiter.fail(key, t.getTime());
@@ -302,6 +320,7 @@ export async function startDemoServer() {
       if (m(/^\/api\/overtime\/([^/]+)\/decision$/))
         return await mutation(a, await services.decideOvertime(a, id(/^\/api\/overtime\/([^/]+)\/decision$/), parse(decisionSchema, body).decision));
       if (path === '/api/users') return await mutation(a, await services.createUser(a, parse(createUserSchema, body)), 201);
+      if (path === '/api/safety-roles') return await mutation(a, await services.addSafetyRole(a, parse(safetyRoleSchema, body)), 201);
       if (path === '/api/notifications/read') return await mutation(a, await services.markNotificationsRead(a));
       if (path === '/api/notifications/test-reminder') return await mutation(a, await services.sendTestReminder(a));
       if (path === '/api/admin/reset') {
@@ -326,9 +345,15 @@ export async function startDemoServer() {
     if (method === 'PUT') {
       if (m(/^\/api\/employees\/([^/]+)$/)) return await mutation(a, await services.upsertEmployee(a, { ...parse(employeeSchema, body), id: id(/^\/api\/employees\/([^/]+)$/) }));
       if (path === '/api/shifts') return await mutation(a, await services.setShift(a, parse(shiftSchema, body)));
+      if (m(/^\/api\/departments\/([^/]+)\/roles$/))
+        return await mutation(a, await services.setDepartmentRoles(a, id(/^\/api\/departments\/([^/]+)\/roles$/), parse(departmentRolesSchema, body)));
     }
     if (method === 'DELETE') {
       if (path === '/api/auth/biometric') return await mutation(a, await services.removeBiometric(a));
+      if (m(/^\/api\/safety-roles\/([^/]+)$/)) {
+        parse(emptySchema, body ?? {});
+        return await mutation(a, await services.removeSafetyRole(a, id(/^\/api\/safety-roles\/([^/]+)$/)));
+      }
       if (m(/^\/api\/users\/([^/]+)$/)) return await mutation(a, await services.deleteUser(a, id(/^\/api\/users\/([^/]+)$/), parse(deleteUserSchema, body ?? {})));
     }
     if (method === 'PATCH' && m(/^\/api\/users\/([^/]+)$/))

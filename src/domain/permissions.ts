@@ -43,6 +43,8 @@ export const CAPABILITIES = [
   'payroll.edit',
   /** Gestire account e accessi */
   'users.manage',
+  /** Affidare mansioni (es. capo reparto) e ruoli di sicurezza (antincendio, primo soccorso…) e gestirne i cataloghi */
+  'assignments.manage',
   /** Ripristinare i dati demo */
   'demo.reset',
 ] as const;

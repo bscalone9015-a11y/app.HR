@@ -1,9 +1,8 @@
 import { useEffect, useState } from 'react';
 import { api } from '../../api/client';
-import { ChoiceAnswer, MultiChoiceAnswer, PhoneAnswer, QuestionFlow, Summary, TextAnswer, type Question } from '../../components/QuestionFlow';
+import { ChoiceAnswer, PhoneAnswer, QuestionFlow, Summary, TextAnswer, type Question } from '../../components/QuestionFlow';
 import { Badge, Button } from '../../components/ui/primitives';
 import type { OnboardingInput } from '../../domain/api';
-import { CERTIFICATIONS } from '../../domain/constants';
 import { EMAIL_ERROR, isValidEmail, isValidPhone, joinName, PHONE_ERROR, splitName, splitPhone } from '../../domain/contacts';
 import { isDeptLead, ROLE_LABEL, type SessionUser } from '../../domain/permissions';
 import type { Department, DepartmentId } from '../../domain/types';
@@ -11,8 +10,8 @@ import { useApp } from '../../store/appStore';
 
 /**
  * Questionario del primo accesso, una domanda alla volta: nome, cognome, cellulare, e-mail
- * per tutti; reparto, mansione e abilitazioni per il dipendente (la postazione la assegna il QR del totem) (aggiornano il listone);
- * reparto di assegnazione per caporeparto e capoturno.
+ * per tutti; il reparto per il dipendente (aggiorna il listone: mansione e ruoli li affida l'HR,
+ * la postazione il QR del totem); reparto di assegnazione per caporeparto e capoturno.
  */
 export function OnboardingWizard({ user }: { user: SessionUser }) {
   const employees = useApp((s) => s.employees);
@@ -30,8 +29,6 @@ export function OnboardingWizard({ user }: { user: SessionUser }) {
   const [number, setNumber] = useState(initialPhone.number);
   const [email, setEmail] = useState(user.email ?? me?.email ?? '');
   const [department, setDepartment] = useState<DepartmentId | undefined>(me?.department ?? user.department);
-  const [jobRole, setJobRole] = useState(me?.role ?? '');
-  const [certs, setCerts] = useState<string[]>(me?.certs ?? []);
   const [departments, setDepartments] = useState<Department[]>([]);
   const [busy, setBusy] = useState(false);
 
@@ -41,17 +38,6 @@ export function OnboardingWizard({ user }: { user: SessionUser }) {
 
   const phone = `${prefix}${number.replace(/\s/g, '')}`;
   const name = joinName(firstName, lastName);
-  const dept = departments.find((d) => d.id === department);
-  /** Mansioni / postazioni proposte: quelle del reparto, più quella attuale se diversa */
-  const options = (list: string[] = [], current?: string) => (current && department === me?.department && !list.includes(current) ? [current, ...list] : list);
-
-  const pickDepartment = (id: DepartmentId) => {
-    const d = departments.find((x) => x.id === id);
-    setDepartment(id);
-    // mansione e postazione restano solo se esistono anche nel nuovo reparto
-    const keep = id === me?.department;
-    setJobRole((r) => (keep || d?.roles.includes(r) ? r : ''));
-  };
 
   const questions: Question[] = [
     {
@@ -91,33 +77,18 @@ export function OnboardingWizard({ user }: { user: SessionUser }) {
       {
         id: 'department',
         title: 'A quale reparto sei stato assegnato?',
-        hint: 'Il listone del reparto si aggiorna con la tua scelta',
+        hint: 'Il listone del reparto si aggiorna con la tua scelta. Mansione e ruoli li affida l’ufficio HR',
         valid: !!department,
         error: 'Seleziona il tuo reparto.',
         render: (advance) => (
           <ChoiceAnswer
             name="department"
             value={department}
-            onPick={pickDepartment}
+            onPick={setDepartment}
             advance={advance}
             choices={departments.map((d) => ({ value: d.id, label: d.id, detail: `Caporeparto ${d.lead}` }))}
           />
         ),
-      },
-      {
-        id: 'jobRole',
-        title: 'Qual è la tua mansione?',
-        hint: 'La macchina su cui lavori la registra il totem quando scansioni il tuo QR',
-        valid: !!jobRole,
-        error: 'Seleziona la tua mansione.',
-        render: (advance) => <ChoiceAnswer name="jobRole" value={jobRole} onPick={setJobRole} advance={advance} choices={options(dept?.roles, me?.role).map((r) => ({ value: r, label: r }))} />,
-      },
-      {
-        id: 'certs',
-        title: 'Hai abilitazioni o patentini?',
-        hint: 'Seleziona tutti quelli che hai, poi premi Avanti',
-        valid: true,
-        render: () => <MultiChoiceAnswer options={CERTIFICATIONS} values={certs} onChange={setCerts} noneLabel="Nessuna" />,
       },
     );
   }
@@ -159,9 +130,12 @@ export function OnboardingWizard({ user }: { user: SessionUser }) {
           ...(isEmployee
             ? [
                 { label: 'Reparto', value: department ?? '—' },
-                { label: 'Mansione', value: jobRole },
+                { label: 'Mansione', value: <span className="text-slate-500">{me?.role ? `${me.role} · ` : ''}affidata dall’ufficio HR</span> },
                 { label: 'Macchina', value: <span className="text-slate-500">assegnata dal QR del totem</span> },
-                { label: 'Abilitazioni', value: certs.length ? <span className="flex flex-wrap justify-end gap-1">{certs.map((c) => <Badge key={c} tone="blue">{c}</Badge>)}</span> : 'Nessuna' },
+                {
+                  label: 'Ruoli',
+                  value: me?.certs.length ? <span className="flex flex-wrap justify-end gap-1">{me.certs.map((c) => <Badge key={c} tone="blue">{c}</Badge>)}</span> : <span className="text-slate-500">affidati dall’ufficio HR</span>,
+                },
               ]
             : []),
           ...(isLead ? [{ label: 'Reparto', value: department ?? '—' }, { label: 'Ruolo', value: ROLE_LABEL[user.role] }] : []),
@@ -177,7 +151,7 @@ export function OnboardingWizard({ user }: { user: SessionUser }) {
       lastName,
       phone,
       email: email.trim(),
-      profile: isEmployee && department ? { department, role: jobRole, certs } : undefined,
+      profile: isEmployee && department ? { department } : undefined,
       department: isLead ? department : undefined,
     };
     await complete(body);

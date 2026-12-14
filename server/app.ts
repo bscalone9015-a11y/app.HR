@@ -8,7 +8,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { z } from 'zod';
-import type { AuthConfig, MeResponse, MutationResponse, Snapshot } from '../src/domain/api';
+import type { AuthConfig, MeResponse, MutationResponse, RegisterResponse, Snapshot } from '../src/domain/api';
 import { buildPayrollCsv, buildPayrollJson } from '../src/domain/export';
 import { can, type Capability, type SessionUser } from '../src/domain/permissions';
 import { computeHrKpis } from '../src/domain/rules';
@@ -31,7 +31,7 @@ import {
   verifyPassword,
 } from './auth';
 import { linkAllLeads } from './leads';
-import { loadState, repo, seedDatabase, transaction, type Db } from './db';
+import { loadState, repo, seedDatabase, transaction, type Db, type UserRecord } from './db';
 import {
   changePasswordSchema,
   createUserSchema,
@@ -51,6 +51,9 @@ import {
   scanSchema,
   shiftSchema,
   updateUserSchema,
+  registerSchema,
+  safetyRoleSchema,
+  departmentRolesSchema,
 } from './schemas';
 import { AppError, createServices, type Clock, type ServiceResult } from './services';
 import { simulateShifts } from './simulator';
@@ -73,9 +76,13 @@ export interface AppOptions {
    * di Supabase con pg_cron): se cambiano, i client aperti si aggiornano.
    */
   watchDatabase?: boolean;
+  /** Registrazione dei nuovi lavoratori dalla schermata di accesso (default: aperta) */
+  registration?: boolean;
+  /** Limite delle registrazioni per indirizzo (iniettabile nei test) */
+  registerLimiter?: LoginLimiter;
 }
 
-const PUBLIC_API = new Set(['/api/health', '/api/auth/config', '/api/auth/login', '/api/auth/biometric/login-options', '/api/auth/biometric/login']);
+const PUBLIC_API = new Set(['/api/health', '/api/auth/config', '/api/auth/login', '/api/auth/register', '/api/auth/biometric/login-options', '/api/auth/biometric/login']);
 
 /** Express 4 non intercetta le promesse rifiutate: ogni handler asincrono passa l'errore a next */
 function catchAsync(app: express.Express) {
@@ -96,7 +103,7 @@ function catchAsync(app: express.Express) {
   }
 }
 
-export async function createApp({ db, clock = () => new Date(), demo = false, staticDir, limiter = new LoginLimiter(), reminderIntervalMs = 0, simulate = false, watchDatabase = false }: AppOptions) {
+export async function createApp({ db, clock = () => new Date(), demo = false, staticDir, limiter = new LoginLimiter(), reminderIntervalMs = 0, simulate = false, watchDatabase = false, registration = true, registerLimiter = new LoginLimiter(10, 60 * 60 * 1000) }: AppOptions) {
   const services = createServices(db, clock);
   // capi creati con versioni precedenti: scheda lavoratore indiretta (codice dipendente, tornello)
   await transaction(db, async () => await linkAllLeads(db, clock().toISOString()));
@@ -201,8 +208,32 @@ export async function createApp({ db, clock = () => new Date(), demo = false, st
   });
 
   app.get('/api/auth/config', async (_req, res) => {
-    const body: AuthConfig = demo ? { demo, demoPassword: DEMO_PASSWORD, demoAccounts: await demoAccountList(db) } : { demo };
+    const signup = registration ? { registration, departments: (await repo.departments(db)).map((d) => d.id) } : { registration };
+    const body: AuthConfig = demo ? { demo, demoPassword: DEMO_PASSWORD, demoAccounts: await demoAccountList(db), ...signup } : { demo, ...signup };
     res.json(body);
+  });
+
+  /** Nuovo lavoratore: crea account e scheda nel listone del reparto scelto, poi entra subito */
+  app.post('/api/auth/register', async (req, res) => {
+    if (!registration) throw new AppError(403, 'Registrazione chiusa', "Chiedi all'ufficio HR di crearti l'accesso.");
+    const now = clock();
+    const key = `${req.ip}|register`;
+    const wait = registerLimiter.retryAfter(key, now.getTime());
+    if (wait > 0) {
+      res.set('Retry-After', String(wait));
+      throw new AppError(429, 'Troppe registrazioni', `Riprova tra ${Math.ceil(wait / 60)} minuti.`);
+    }
+    registerLimiter.fail(key, now.getTime());
+    const parsed = registerSchema.safeParse(req.body ?? {});
+    if (!parsed.success) throw new AppError(400, 'Dati non validi', firstIssue(parsed.error));
+    const out = await services.registerWorker(parsed.data);
+    const user = out.result as UserRecord;
+    const session = await transaction(db, async () => await createSession(db, user.id, now));
+    version++;
+    broadcast();
+    setSessionCookie(req, res, session.token, session.expires);
+    const body: RegisterResponse = { user: toSessionUser(user), notice: out.notice };
+    res.status(201).json(body);
   });
 
   app.post('/api/auth/login', async (req, res) => {
@@ -216,7 +247,7 @@ export async function createApp({ db, clock = () => new Date(), demo = false, st
       res.set('Retry-After', String(wait));
       throw new AppError(429, 'Troppi tentativi', `Account temporaneamente bloccato: riprova tra ${Math.ceil(wait / 60)} minuti.`);
     }
-    const user = await repo.userByUsername(db, username);
+    const user = await repo.userByLogin(db, username);
     const ok = user ? verifyPassword(password, user.passwordHash) : burnPasswordCheck(password);
     if (!user || !ok || !user.active) {
       limiter.fail(key, now.getTime());
@@ -354,6 +385,9 @@ export async function createApp({ db, clock = () => new Date(), demo = false, st
     res.json(await services.listUsers(actorOf(res)));
   });
   app.post('/api/users', mutation(createUserSchema, (b, a) => services.createUser(a, b), 201));
+  app.post('/api/safety-roles', mutation(safetyRoleSchema, (b, a) => services.addSafetyRole(a, b), 201));
+  app.delete('/api/safety-roles/:name', mutation(emptySchema, (_b, a, req) => services.removeSafetyRole(a, param(req, 'name'))));
+  app.put('/api/departments/:id/roles', mutation(departmentRolesSchema, (b, a, req) => services.setDepartmentRoles(a, param(req, 'id'), b)));
   app.patch('/api/users/:id', mutation(updateUserSchema, (b, a, req) => services.updateUser(a, param(req, 'id'), b)));
   app.delete('/api/users/:id', mutation(deleteUserSchema, (b, a, req) => services.deleteUser(a, param(req, 'id'), b)));
 

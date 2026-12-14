@@ -4,7 +4,7 @@
 // perimetro, gira in una transazione SQLite e riusa le regole pure di src/domain.
 // ---------------------------------------------------------------------------
 import { randomUUID } from 'node:crypto';
-import { BALANCE_FOR_LEAVE, HOURLY_LEAVES, REMINDER_MINUTES, SHIFTS } from '../src/domain/constants';
+import { BALANCE_FOR_LEAVE, HOURLY_LEAVES, JOB_ROLE_PENDING, REMINDER_MINUTES, SHIFTS } from '../src/domain/constants';
 import { can, canAccessDepartment, canActOnEmployee, isDeptLead, type Capability, type SessionUser } from '../src/domain/permissions';
 import {
   absenceStart,
@@ -28,12 +28,15 @@ import type {
   ChangePasswordInput,
   CreateUserInput,
   DeleteUserInput,
+  DepartmentRolesInput,
   EmployeeInput,
   JustificationInput,
   LeaveDecisionInput,
   LeaveInput,
   Notice,
   OnboardingInput,
+  RegisterInput,
+  SafetyRoleInput,
   ScanInput,
   ShiftInput,
   UpdateUserInput,
@@ -140,6 +143,24 @@ export function createServices(db: Db, clock: Clock) {
     if (!canAccessDepartment(actor, dept)) throw forbidden('Il reparto non rientra nel tuo perimetro.');
   };
 
+  /**
+   * Account univoci: email e telefono non possono appartenere a un altro account
+   * (chi si registra due volte, o con i dati di un collega, viene fermato qui).
+   */
+  const requireUniqueContacts = async (contacts: { email?: string; phone?: string }, exceptUserId?: string) => {
+    const others = (await repo.users(db)).filter((u) => u.id !== exceptUserId);
+    if (contacts.email && others.some((u) => u.email?.toLowerCase() === contacts.email!.toLowerCase()))
+      throw new AppError(409, 'Email già registrata', "Esiste già un account con questa email: accedi con i tuoi dati o rivolgiti all'ufficio HR.");
+    if (contacts.phone && others.some((u) => u.phone === contacts.phone))
+      throw new AppError(409, 'Telefono già registrato', "Esiste già un account con questo numero di telefono: accedi con i tuoi dati o rivolgiti all'ufficio HR.");
+  };
+  /** I ruoli di sicurezza devono esistere nel catalogo gestito dall'HR */
+  const requireKnownSafetyRoles = async (certs: string[]) => {
+    const known = new Set(await repo.safetyRoles(db));
+    const unknown = certs.filter((c) => !known.has(c));
+    if (unknown.length) throw new AppError(400, 'Ruolo non previsto', `${unknown.join(', ')}: aggiungilo prima al catalogo dei ruoli.`);
+  };
+
   /** Inserisce o aggiorna un lavoratore del listone (da chiamare dentro una transazione) */
   const saveEmployee = async (actor: SessionUser, input: EmployeeInput): Promise<ServiceResult<Employee>> => {
     requireCap(actor, 'roster.manage');
@@ -159,10 +180,17 @@ export function createServices(db: Db, clock: Clock) {
       : existing
         ? { monthlyHours: existing.monthlyHours, sicknessHours: existing.sicknessHours, otherAbsenceHours: existing.otherAbsenceHours, overtimeHours: existing.overtimeHours, balances: existing.balances }
         : PAYROLL_DEFAULTS;
+    // mansione e ruoli di sicurezza li affida solo l'HR: per il caporeparto restano quelli assegnati
+    const assigns = can(actor, 'assignments.manage');
+    if (assigns) await requireKnownSafetyRoles(input.certs);
+    const assignment = assigns
+      ? { role: input.role, certs: input.certs }
+      : { role: existing?.role ?? JOB_ROLE_PENDING, certs: existing?.certs ?? [] };
     // contatti: modificabili da caporeparto e HR (se omessi restano invariati)
     const employee: Employee = {
       ...input,
       ...payroll,
+      ...assignment,
       code,
       name,
       id: existing?.id ?? code.toLowerCase(),
@@ -515,6 +543,7 @@ export function createServices(db: Db, clock: Clock) {
         const now = nowIso();
         const changes: string[] = [];
         const displayName = joinName(input.firstName, input.lastName);
+        await requireUniqueContacts(input, user.id);
 
         if (user.role === 'DIPENDENTE') {
           const p = input.profile;
@@ -522,14 +551,12 @@ export function createServices(db: Db, clock: Clock) {
           const e = await getEmployee(user.employeeId ?? '');
           const dept = await repo.department(db, p.department);
           if (!dept) throw notFound('Reparto');
-          // mansione e postazione tra quelle del reparto (o quelle già assegnate)
-          if (!dept.roles.includes(p.role) && p.role !== e.role) throw new AppError(400, 'Mansione non valida', `Scegli una mansione del reparto ${dept.id}.`);
-          // la postazione non si dichiara: la assegna il QR del totem (cambiando reparto si azzera)
+          // il lavoratore sceglie solo il reparto: mansione e ruoli di sicurezza li affida l'HR;
+          // la postazione la assegna il QR del totem (cambiando reparto si azzera)
           const station = p.department === e.department ? e.station : '';
-          const next: Employee = { ...e, name: displayName, department: p.department, role: p.role, station, certs: p.certs, phone: input.phone, email: input.email, onboardedAt: now };
+          const next: Employee = { ...e, name: displayName, department: p.department, station, phone: input.phone, email: input.email, onboardedAt: now };
           if (next.name !== e.name) changes.push(`nome ${next.name}`);
           if (next.department !== e.department) changes.push(`reparto ${e.department} → ${next.department}`);
-          if (next.role !== e.role) changes.push(`mansione ${next.role}`);
           await writeEmployee(next, e);
           await repo.audit(db, 'onboarding.employee', { id: e.id, changes }, now, actor.id);
         }
@@ -576,6 +603,7 @@ export function createServices(db: Db, clock: Clock) {
       return await transaction(db, async () => {
         requireCap(actor, 'users.manage');
         const displayName = joinName(input.firstName, input.lastName);
+        await requireUniqueContacts(input);
         let employeeId: string | undefined;
         let defaultUsername: string | undefined;
         let roster = '';
@@ -585,10 +613,10 @@ export function createServices(db: Db, clock: Clock) {
           if (!dept) throw notFound('Reparto');
           const existing = input.employeeId ? await getEmployee(input.employeeId) : undefined;
           if (existing && (await repo.users(db)).some((u) => u.employeeId === existing.id)) throw new AppError(409, 'Account già presente', `${existing.name} ha già un accesso.`);
-          const role = input.jobRole ?? '';
+          // l'HR affida qualsiasi mansione (anche fuori elenco, es. "Capo reparto presse HF+taglio")
+          const role = input.jobRole ?? existing?.role ?? JOB_ROLE_PENDING;
           // postazione assegnata dal QR del totem al primo check in macchina
           const station = existing && existing.department === dept.id ? existing.station : '';
-          if (!dept.roles.includes(role) && role !== existing?.role) throw new AppError(400, 'Mansione non valida', `Scegli una mansione del reparto ${dept.id}.`);
           const code = existing?.code ?? await nextEmployeeCode();
           const employee: Employee = existing
             ? { ...existing, name: displayName, department: dept.id, role, station, phone: input.phone, email: input.email, onboardedAt: existing.onboardedAt ?? nowIso() }
@@ -656,6 +684,7 @@ export function createServices(db: Db, clock: Clock) {
         const displayName = input.firstName !== undefined ? joinName(input.firstName, input.lastName ?? '') : user.displayName;
         const phone = input.phone ?? user.phone;
         const email = input.email ?? user.email;
+        await requireUniqueContacts({ phone: input.phone, email: input.email }, user.id);
         let department = isDeptLead(role) ? (input.department ?? user.department) : undefined;
         if (isDeptLead(role) && !await repo.department(db, department ?? '')) throw new AppError(400, 'Seleziona il reparto');
         if (role === 'HR') department = undefined;
@@ -665,8 +694,8 @@ export function createServices(db: Db, clock: Clock) {
           const dept = await repo.department(db, input.department ?? e.department);
           if (!dept) throw notFound('Reparto');
           const moved = dept.id !== e.department;
-          const jobRole = input.jobRole ?? (moved ? '' : e.role);
-          if (!dept.roles.includes(jobRole) && jobRole !== e.role) throw new AppError(400, 'Mansione non valida', `Scegli una mansione del reparto ${dept.id}.`);
+          // cambiando reparto la mansione resta, salvo che l'HR ne indichi una nuova
+          const jobRole = input.jobRole ?? e.role;
           const next: Employee = {
             ...e,
             name: input.firstName !== undefined ? displayName : e.name,
@@ -709,6 +738,103 @@ export function createServices(db: Db, clock: Clock) {
           result: toAccount(await repo.user(db, id) as UserRecord),
           notice: { kind: 'success', title: `Account ${user.username} aggiornato`, message: messages.join(', ') || 'Nessuna modifica' },
         };
+      });
+    },
+
+    /**
+     * Registrazione dalla schermata di accesso: chiunque entra come lavoratore (dipendente),
+     * con una nuova matricola nel listone del reparto scelto. Mansione e ruoli li affida poi l'HR.
+     */
+    async registerWorker(input: RegisterInput): Promise<ServiceResult<UserRecord>> {
+      return await transaction(db, async () => {
+        await requireUniqueContacts(input);
+        const dept = await repo.department(db, input.department);
+        if (!dept) throw notFound('Reparto');
+        const now = nowIso();
+        const displayName = joinName(input.firstName, input.lastName);
+        const code = await nextEmployeeCode();
+        const employee: Employee = {
+          id: code.toLowerCase(),
+          code,
+          name: displayName,
+          department: dept.id,
+          role: JOB_ROLE_PENDING,
+          station: '',
+          certs: [],
+          status: 'In Servizio',
+          ...PAYROLL_DEFAULTS,
+          phone: input.phone,
+          email: input.email,
+          onboardedAt: now,
+        };
+        await writeEmployee(employee);
+        const username = code.toLowerCase();
+        if (await repo.userByUsername(db, username)) throw new AppError(409, 'Nome utente già in uso', username);
+        const user: UserRecord = {
+          id: `u-${randomUUID()}`,
+          username,
+          displayName,
+          passwordHash: hashPassword(input.password),
+          role: 'DIPENDENTE',
+          employeeId: employee.id,
+          active: true,
+          createdAt: now,
+          phone: input.phone,
+          email: input.email,
+          // i dati li ha appena inseriti: niente questionario al primo accesso
+          onboardedAt: now,
+        };
+        await repo.insertUser(db, user);
+        await repo.audit(db, 'user.registered', { id: user.id, username, employeeId: employee.id, department: dept.id }, now, user.id);
+        return {
+          result: user,
+          notice: {
+            kind: 'success',
+            title: `Benvenuto, ${displayName}`,
+            message: `Sei nel listone ${dept.id} con matricola ${code}. Per accedere usa la matricola (${username}) o la tua email. Mansione e ruoli te li assegna l'ufficio HR.`,
+          },
+        };
+      });
+    },
+
+    /** HR: aggiunge un ruolo di sicurezza al catalogo (es. "Addetto evacuazione") */
+    async addSafetyRole(actor: SessionUser, input: SafetyRoleInput): Promise<ServiceResult> {
+      return await transaction(db, async () => {
+        requireCap(actor, 'assignments.manage');
+        const known = await repo.safetyRoles(db);
+        if (known.some((r) => r.toLowerCase() === input.name.toLowerCase())) throw new AppError(409, 'Ruolo già presente', input.name);
+        await repo.addSafetyRole(db, input.name);
+        await repo.audit(db, 'safety_role.created', { name: input.name }, nowIso(), actor.id);
+        return { notice: { kind: 'success', title: 'Ruolo aggiunto', message: `${input.name}: ora puoi affidarlo ai lavoratori.` } };
+      });
+    },
+
+    /** HR: toglie un ruolo dal catalogo e da tutti i lavoratori che lo avevano */
+    async removeSafetyRole(actor: SessionUser, name: string): Promise<ServiceResult> {
+      return await transaction(db, async () => {
+        requireCap(actor, 'assignments.manage');
+        if (!(await repo.safetyRoles(db)).includes(name)) throw notFound('Ruolo');
+        let n = 0;
+        for (const e of await repo.employees(db)) {
+          if (!e.certs.includes(name)) continue;
+          await repo.upsertEmployee(db, { ...e, certs: e.certs.filter((c) => c !== name) });
+          n++;
+        }
+        await repo.deleteSafetyRole(db, name);
+        await repo.audit(db, 'safety_role.deleted', { name, employees: n }, nowIso(), actor.id);
+        return { notice: { kind: 'success', title: 'Ruolo eliminato', message: n ? `${name}: tolto anche a ${n} lavoratori.` : name } };
+      });
+    },
+
+    /** HR: mansioni previste nel reparto (proposte quando si affida una mansione) */
+    async setDepartmentRoles(actor: SessionUser, department: string, input: DepartmentRolesInput): Promise<ServiceResult> {
+      return await transaction(db, async () => {
+        requireCap(actor, 'assignments.manage');
+        const dept = await repo.department(db, department);
+        if (!dept) throw notFound('Reparto');
+        await repo.setDepartmentRoles(db, dept.id, input.roles);
+        await repo.audit(db, 'department.roles', { id: dept.id, roles: input.roles }, nowIso(), actor.id);
+        return { notice: { kind: 'success', title: 'Mansioni aggiornate', message: `${dept.id}: ${input.roles.length} mansioni.` } };
       });
     },
 

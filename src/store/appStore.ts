@@ -7,7 +7,7 @@ import { create } from 'zustand';
 import { biometricErrorMessage, rememberBiometricUser, signInWithBiometric } from '../lib/biometric';
 import { isNativeApp, native, rememberCredentials } from '../lib/native';
 import { api, ApiError, setUnauthorizedHandler } from '../api/client';
-import type { AuthConfig, EmployeeInput, MutationResponse, Notice, OnboardingInput, Snapshot } from '../domain/api';
+import type { AuthConfig, EmployeeInput, MutationResponse, Notice, OnboardingInput, RegisterInput, Snapshot } from '../domain/api';
 import type { SessionUser } from '../domain/permissions';
 import type { AnomalyKind, DepartmentId, JustificationReason, LeaveType, PartialMode, ScanTarget, ShiftCode, WeekDay } from '../domain/types';
 import { showSystemNotification } from '../lib/systemNotify';
@@ -38,6 +38,8 @@ interface AppActions {
   /** Verifica la sessione esistente (cookie) e carica la configurazione del login */
   bootstrap: () => Promise<void>;
   login: (username: string, password: string) => Promise<boolean>;
+  /** Registrazione di un nuovo lavoratore: entra subito con la nuova matricola */
+  register: (input: RegisterInput) => Promise<boolean>;
   /** Accesso con Face ID / impronta (passkey del dispositivo) */
   loginBiometric: () => Promise<boolean>;
   logout: () => Promise<void>;
@@ -85,6 +87,7 @@ const EMPTY: Snapshot = {
   shifts: {},
   overtimeDecisions: {},
   scans: [],
+  safetyRoles: [],
   notifications: [],
 };
 
@@ -154,6 +157,20 @@ export const useApp = create<AppState>()((set, get) => {
         return true;
       } catch (err) {
         notify(err instanceof ApiError ? err.notice : { kind: 'error', title: 'Accesso non riuscito' });
+        return false;
+      }
+    },
+
+    register: async (input) => {
+      try {
+        const { user, notice } = await api.register(input);
+        // nell'app: le credenziali restano sul telefono per Face ID / impronta
+        rememberCredentials(user.username, input.password);
+        set({ ...EMPTY, auth: 'authenticated', user, status: 'loading' });
+        notify(notice);
+        return true;
+      } catch (err) {
+        notify(err instanceof ApiError ? err.notice : { kind: 'error', title: 'Registrazione non riuscita' });
         return false;
       }
     },

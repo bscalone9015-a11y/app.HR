@@ -68,3 +68,6 @@ export const BALANCE_FOR_LEAVE: Partial<Record<LeaveType, 'vacationHours' | 'rol
   'Permesso ROL': 'rolHours',
   'Legge 104/92': 'law104Hours',
 };
+
+/** Mansione di chi si registra (o è aggiunto da un capo): la assegna poi l'ufficio HR */
+export const JOB_ROLE_PENDING = 'Da assegnare (HR)';

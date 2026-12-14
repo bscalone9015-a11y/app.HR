@@ -35,7 +35,8 @@ export async function linkLeadEmployee(db: Db, user: UserRecord, at: string): Pr
       ...existing,
       name: user.displayName,
       department: user.department,
-      role: ROLE_LABEL[user.role],
+      // la mansione affidata dall'HR (es. "Capo reparto presse HF+taglio") resta; altrimenti segue il ruolo dell'account
+      role: (Object.values(ROLE_LABEL) as string[]).includes(existing.role) ? ROLE_LABEL[user.role] : existing.role,
       station: '',
       indirect: true,
       phone: user.phone ?? existing.phone,

@@ -84,6 +84,8 @@ const app = await createApp({
   reminderIntervalMs: 30_000,
   simulate: !postgres && demo && process.env.SIMULATE_SHIFTS === '1',
   watchDatabase: postgres,
+  // registrazione dei nuovi lavoratori dalla schermata di accesso (REGISTRATION=0 la chiude)
+  registration: process.env.REGISTRATION !== '0',
 });
 const server = app.listen(port, () => {
   console.log(`[server] WorkShift Pro su http://localhost:${port} — db: ${label} — TZ ${process.env.TZ}${demo ? ' — MODALITÀ DEMO' : ''}`);

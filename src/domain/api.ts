@@ -47,6 +47,8 @@ export interface Snapshot {
   shifts: Record<string, WeekPlan>;
   overtimeDecisions: Record<string, OvertimeDecision>;
   scans: ScanEvent[];
+  /** Catalogo dei ruoli di sicurezza (antincendio, primo soccorso, carrellista…), gestito dall'HR */
+  safetyRoles: string[];
   /** Notifiche del lavoratore collegato all'account (vuoto per chi non è un lavoratore) */
   notifications: AppNotification[];
 }
@@ -135,6 +137,10 @@ export interface AuthConfig {
   demo: boolean;
   demoPassword?: string;
   demoAccounts?: { username: string; role: Role; displayName: string; detail: string }[];
+  /** Registrazione dei nuovi lavoratori aperta dalla schermata di accesso */
+  registration?: boolean;
+  /** Reparti tra cui sceglie chi si registra */
+  departments?: DepartmentId[];
 }
 
 export interface MeResponse {
@@ -223,11 +229,36 @@ export interface BiometricDevice {
 }
 
 // ------------------------------------------------------------------ questionario iniziale
-/** Dati del listone confermati o corretti dal lavoratore */
+/** Dati del listone scelti dal lavoratore: solo il reparto (mansione e ruoli li assegna l'HR) */
 export interface OnboardingProfile {
   department: DepartmentId;
-  role: string;
-  certs: string[];
+}
+
+// ------------------------------------------------------------------ registrazione e incarichi
+/** Registrazione di un nuovo lavoratore dalla schermata di accesso */
+export interface RegisterInput {
+  firstName: string;
+  lastName: string;
+  phone: string;
+  email: string;
+  /** Unica scelta del lavoratore: aggiorna il listone del reparto */
+  department: DepartmentId;
+  password: string;
+}
+
+/** Registrazione riuscita: il lavoratore entra subito con la sua matricola */
+export interface RegisterResponse extends MeResponse {
+  notice: Notice;
+}
+
+/** HR: nuovo ruolo di sicurezza nel catalogo (es. "Addetto evacuazione") */
+export interface SafetyRoleInput {
+  name: string;
+}
+
+/** HR: mansioni previste nel reparto (es. "Capo reparto presse HF+taglio") */
+export interface DepartmentRolesInput {
+  roles: string[];
 }
 
 export interface OnboardingInput {

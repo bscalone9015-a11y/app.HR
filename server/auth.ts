@@ -260,6 +260,7 @@ export function scopeSnapshot(data: AppData, version: number, user: SessionUser,
     shifts: pick(data.shifts, (k) => k),
     overtimeDecisions: pick(data.overtimeDecisions, byEmployeeKey),
     scans: data.scans.filter((s) => ids.has(s.employeeId)),
+    safetyRoles: data.safetyRoles,
     notifications,
     stats: {
       absenteeism: Object.fromEntries(Object.entries(absenteeism).filter(([d]) => deptIds.has(d as DepartmentId))) as Snapshot['stats']['absenteeism'],

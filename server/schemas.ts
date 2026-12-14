@@ -1,6 +1,5 @@
 // Validazione degli input HTTP: nessun dato raggiunge i servizi senza passare da qui
 import { z } from 'zod';
-import { CERTIFICATIONS } from '../src/domain/constants';
 import { EMAIL_ERROR, EMAIL_RE, normalizePhone, PHONE_ERROR, PHONE_RE } from '../src/domain/contacts';
 import { ROLES } from '../src/domain/permissions';
 import {
@@ -24,6 +23,10 @@ const id = z.string().trim().min(1).max(64);
 const phone = z.string().max(40).transform(normalizePhone).pipe(z.string().regex(PHONE_RE, PHONE_ERROR));
 const email = z.string().trim().toLowerCase().max(254).pipe(z.string().regex(EMAIL_RE, EMAIL_ERROR));
 const personName = (label: string) => z.string().trim().min(1, `${label} obbligatorio`).max(60);
+/** Ruoli di sicurezza: il catalogo è nel database (gestito dall'HR), il servizio controlla i nomi */
+const safetyRoleName = z.string().trim().min(2, 'Nome del ruolo obbligatorio').max(60);
+const certs = z.array(safetyRoleName).max(40).transform((c) => [...new Set(c)]);
+const jobRole = z.string().trim().min(1, 'Mansione obbligatoria').max(120);
 const employeeCode = z
   .string()
   .trim()
@@ -67,7 +70,8 @@ export const employeeSchema = z.object({
   role: z.string().trim().min(1, 'Mansione obbligatoria').max(120),
   /** Vuota finché il lavoratore non fa il primo check al totem */
   station: z.string().trim().max(64),
-  certs: z.array(z.enum(CERTIFICATIONS)).max(CERTIFICATIONS.length).transform((c) => [...new Set(c)]),
+  /** Mansione e ruoli di sicurezza li affida solo l'HR: per gli altri restano invariati */
+  certs,
   status: z.enum(EMPLOYEE_STATUSES),
   monthlyHours: hours,
   sicknessHours: hours,
@@ -98,7 +102,8 @@ const username = z
   .pipe(z.string().regex(/^[a-z0-9._-]{3,40}$/, 'Nome utente: 3-40 caratteri tra lettere, numeri, punto, trattino'));
 
 export const loginSchema = z.object({
-  username: z.string().trim().toLowerCase().max(64),
+  /** Nome utente (matricola) oppure email dell'account */
+  username: z.string().trim().toLowerCase().max(254),
   password: z.string().max(128),
 });
 
@@ -118,14 +123,14 @@ export const createUserSchema = z
     department: z.enum(DEPARTMENT_IDS).optional(),
     /** Dipendente già nel listone (facoltativo) */
     employeeId: id.optional(),
-    jobRole: z.string().trim().max(120).optional(),
+    /** Dipendente: se manca resta "da assegnare" */
+    jobRole: jobRole.optional(),
     station: z.string().trim().max(64).optional(),
     /** Facoltativo per il dipendente: di default è la matricola */
     username: username.optional(),
     password,
   })
   .refine((u) => u.role === 'HR' || !!u.department, { message: 'Seleziona il reparto', path: ['department'] })
-  .refine((u) => u.role !== 'DIPENDENTE' || !!u.jobRole, { message: 'Seleziona la mansione', path: ['jobRole'] })
   .refine((u) => u.role === 'DIPENDENTE' || !!u.username, { message: 'Nome utente obbligatorio', path: ['username'] });
 
 export const updateUserSchema = z
@@ -138,12 +143,28 @@ export const updateUserSchema = z
     email: email.optional(),
     role: z.enum(ROLES).optional(),
     department: z.enum(DEPARTMENT_IDS).optional(),
-    jobRole: z.string().trim().max(120).optional(),
+    jobRole: jobRole.optional(),
   })
   .refine((u) => Object.values(u).some((v) => v !== undefined), { message: 'Nessuna modifica richiesta' })
   .refine((u) => (u.firstName === undefined) === (u.lastName === undefined), { message: 'Indica nome e cognome', path: ['lastName'] });
 
 export const deleteUserSchema = z.object({ removeFromRoster: z.boolean().default(false) });
+
+/** Nuovo lavoratore dalla schermata di accesso: sceglie solo il reparto */
+export const registerSchema = z.object({
+  firstName: personName('Nome'),
+  lastName: personName('Cognome'),
+  phone,
+  email,
+  department: z.enum(DEPARTMENT_IDS, { errorMap: () => ({ message: 'Seleziona il reparto' }) }),
+  password,
+});
+
+// ------------------------------------------------------------------ mansioni e ruoli (solo HR)
+export const safetyRoleSchema = z.object({ name: safetyRoleName });
+export const departmentRolesSchema = z.object({
+  roles: z.array(jobRole).max(40).transform((r) => [...new Set(r)]),
+});
 
 // ------------------------------------------------------------------ accesso biometrico
 const b64url = (max: number) => z.string().regex(/^[A-Za-z0-9_-]+={0,2}$/, 'Codifica non valida').max(max);
@@ -162,22 +183,13 @@ export const biometricLoginSchema = z.object({
 });
 
 // ------------------------------------------------------------------ questionario iniziale
-const text = (label: string) => z.string().trim().min(1, `${label} obbligatoria`).max(120);
-
 export const onboardingSchema = z.object({
   firstName: personName('Nome'),
   lastName: personName('Cognome'),
   phone,
   email,
-  profile: z
-    .object({
-      department: z.enum(DEPARTMENT_IDS),
-      role: text('Mansione'),
-      /** Ignorata: la postazione la assegna il QR del totem */
-      station: z.string().trim().max(64).optional(),
-      certs: z.array(z.enum(CERTIFICATIONS)).max(CERTIFICATIONS.length).transform((c) => [...new Set(c)]),
-    })
-    .optional(),
+  /** Il lavoratore sceglie solo il reparto; mansione, postazione e ruoli eventualmente inviati sono ignorati */
+  profile: z.object({ department: z.enum(DEPARTMENT_IDS) }).optional(),
   /** Caporeparto e capoturno: reparto a cui sono assegnati */
   department: z.enum(DEPARTMENT_IDS).optional(),
 });

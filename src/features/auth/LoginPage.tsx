@@ -4,6 +4,7 @@ import { isNativeApp, native } from '../../lib/native';
 import { ROLE_LABEL, type Role } from '../../domain/permissions';
 import { useApp } from '../../store/appStore';
 import { Badge, Button, Field, inputCls } from '../../components/ui/primitives';
+import { RegisterPage } from './RegisterPage';
 
 const ROLE_HINT: Record<Role, string> = {
   DIPENDENTE: 'Profilo, richieste e turni personali',
@@ -38,6 +39,7 @@ export function LoginPage() {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
+  const [registering, setRegistering] = useState(false);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -54,6 +56,8 @@ export function LoginPage() {
 
   const accounts = config?.demoAccounts ?? [];
   const byRole = (r: Role) => accounts.filter((a) => a.role === r);
+
+  if (registering && config?.registration) return <RegisterPage onBack={() => setRegistering(false)} />;
 
   return (
     <div className="flex min-h-screen flex-col items-center justify-center bg-slate-50 px-4 py-10 dark:bg-slate-950 dark:text-slate-100">
@@ -83,7 +87,7 @@ export function LoginPage() {
           </div>
         )}
         <form onSubmit={submit} className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900" data-testid="login-form">
-          <Field label="Nome utente o matricola">
+          <Field label="Matricola, nome utente o email">
             {(id) => <input id={id} name="username" autoComplete="username" autoCapitalize="none" spellCheck={false} required className={inputCls} value={username} onChange={(e) => setUsername(e.target.value)} placeholder="es. emp-89421" />}
           </Field>
           <Field label="Password">
@@ -93,6 +97,16 @@ export function LoginPage() {
             {busy ? 'Accesso…' : 'Accedi'}
           </Button>
         </form>
+
+        {config?.registration && (
+          <div className="mt-4 rounded-2xl border border-slate-200 bg-white p-4 text-center shadow-sm dark:border-slate-800 dark:bg-slate-900">
+            <p className="text-sm font-medium">Sei un nuovo lavoratore?</p>
+            <p className="mb-3 text-xs text-slate-500">Crea il tuo account e scegli il reparto: mansione e ruoli te li assegna l’ufficio HR.</p>
+            <Button type="button" variant="secondary" className="w-full" onClick={() => setRegistering(true)} data-testid="register-open">
+              Registrati
+            </Button>
+          </div>
+        )}
 
         {config?.demo && accounts.length > 0 && (
           <div className="mt-6 rounded-2xl border border-dashed border-slate-300 p-4 dark:border-slate-700" data-testid="demo-accounts">

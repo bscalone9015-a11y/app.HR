@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { CERTIFICATIONS } from '../../domain/constants';
+import { JOB_ROLE_PENDING } from '../../domain/constants';
 import { DEPARTMENT_IDS, EMPLOYEE_STATUSES, type Department, type DepartmentId, type Employee, type EmployeeStatus } from '../../domain/types';
 import { can, type SessionUser } from '../../domain/permissions';
 import { useApp, type EmployeeInput } from '../../store/appStore';
@@ -8,11 +8,12 @@ import { EMAIL_ERROR, isValidEmail, isValidPhone, joinName, PHONE_ERROR, PHONE_P
 import { formatDateTime, todayISO } from '../../lib/dates';
 import { liveStationOf } from '../../domain/rules';
 
-const blank = (dept: Department, nextCode: string): EmployeeInput => ({
+const blank = (dept: Department, nextCode: string, assigns: boolean): EmployeeInput => ({
   code: nextCode,
   name: '',
   department: dept.id,
-  role: dept.roles[0] ?? '',
+  // la mansione la affida l'HR: chi aggiunge dal reparto lascia "da assegnare"
+  role: assigns ? (dept.roles[0] ?? JOB_ROLE_PENDING) : JOB_ROLE_PENDING,
   station: '',
   certs: [],
   status: 'In Servizio',
@@ -33,11 +34,14 @@ export function WorkerModal({ open, onClose, department, editing, user }: {
   // dati paga e spostamenti tra reparti sono di competenza HR
   const payrollEditable = can(user, 'payroll.edit');
   const anyDepartment = can(user, 'departments.all');
+  // mansione e ruoli di sicurezza (antincendio, primo soccorso…) li affida solo l'HR
+  const assigns = can(user, 'assignments.manage');
+  const safetyRoles = useApp((s) => s.safetyRoles);
   const upsert = useApp((s) => s.upsertEmployee);
   const employees = useApp((s) => s.employees);
   const departments = useApp((s) => s.departments);
   const attendance = useApp((s) => s.attendance);
-  const [form, setForm] = useState<EmployeeInput>(() => blank(department, ''));
+  const [form, setForm] = useState<EmployeeInput>(() => blank(department, '', assigns));
   // dati personali: nome e cognome separati, cellulare con prefisso
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
@@ -56,7 +60,7 @@ export function WorkerModal({ open, onClose, department, editing, user }: {
       setFirstName(n.firstName); setLastName(n.lastName); setPrefix(p.prefix); setNumber(editing.phone ? p.number : ''); setEmail(editing.email ?? '');
     } else {
       const max = employees.reduce((m, e) => Math.max(m, Number(e.code.replace(/\D/g, '')) || 0), 89000);
-      setForm(blank(department, `EMP-${max + 1}`));
+      setForm(blank(department, `EMP-${max + 1}`, assigns));
       setFirstName(''); setLastName(''); setPrefix('+39'); setNumber(''); setEmail('');
     }
     // si ricarica solo all'apertura o cambiando lavoratore
@@ -131,7 +135,8 @@ export function WorkerModal({ open, onClose, department, editing, user }: {
           {(id) => (
             <select id={id} className={inputCls} disabled={!anyDepartment} value={form.department} onChange={(e) => {
               const d = departments.find((x) => x.id === e.target.value);
-              setForm((f) => ({ ...f, department: e.target.value as DepartmentId, role: d?.roles[0] ?? f.role, station: '' }));
+              // cambiando reparto la mansione resta (l'HR può sceglierne un'altra)
+              setForm((f) => ({ ...f, department: e.target.value as DepartmentId, role: f.role || (d?.roles[0] ?? JOB_ROLE_PENDING), station: '' }));
             }}>
               {(anyDepartment ? DEPARTMENT_IDS : [department.id]).map((d) => <option key={d}>{d}</option>)}
             </select>
@@ -144,13 +149,17 @@ export function WorkerModal({ open, onClose, department, editing, user }: {
             </select>
           )}
         </Field>
-        <Field label="Mansione">
-          {(id) => (
-            <>
-              <input id={id} list="roles-list" className={inputCls} value={form.role} onChange={(e) => set('role', e.target.value)} />
-              <datalist id="roles-list">{dept.roles.map((r) => <option key={r} value={r} />)}</datalist>
-            </>
-          )}
+        <Field label="Mansione" hint={assigns ? 'Scegli dall’elenco del reparto o scrivine una (es. Capo reparto presse HF+taglio)' : 'La affida l’ufficio HR'}>
+          {(id) =>
+            assigns ? (
+              <>
+                <input id={id} name="jobRole" list="roles-list" className={inputCls} value={form.role} onChange={(e) => set('role', e.target.value)} data-testid="worker-role" />
+                <datalist id="roles-list">{dept.roles.map((r) => <option key={r} value={r} />)}</datalist>
+              </>
+            ) : (
+              <p id={id} className="rounded-lg bg-slate-100 px-3 py-2 text-sm dark:bg-slate-800" data-testid="worker-role-readonly">{form.role || JOB_ROLE_PENDING}</p>
+            )
+          }
         </Field>
         <Field label="Macchina" hint="Assegnata dalla scansione del QR al totem">
           {(id) => (
@@ -173,18 +182,25 @@ export function WorkerModal({ open, onClose, department, editing, user }: {
         )}
       </div>
       {!payrollEditable && <p className="text-xs text-slate-500">Ore contrattuali, malattia, saldi e straordinari sono gestiti da HR.</p>}
-      <div>
-        <p className="mb-1.5 text-xs font-medium text-slate-600">Abilitazioni / certificazioni</p>
-        <div className="flex flex-wrap gap-1.5">
-          {CERTIFICATIONS.map((c) => {
-            const on = form.certs.includes(c);
-            return (
-              <button key={c} type="button" aria-pressed={on} onClick={() => toggleCert(c)} className={cx('rounded-full px-2.5 py-1 text-xs ring-1 ring-inset transition', on ? 'bg-sky-600 text-white ring-sky-600' : 'bg-white text-slate-600 ring-slate-300 hover:bg-slate-50 dark:bg-slate-800 dark:text-slate-300 dark:ring-slate-700')}>
-                {on ? '✓ ' : ''}{c}
-              </button>
-            );
-          })}
-        </div>
+      <div data-testid="worker-safety-roles">
+        <p className="mb-1.5 text-xs font-medium text-slate-600">Ruoli di sicurezza e abilitazioni</p>
+        {assigns ? (
+          <div className="flex flex-wrap gap-1.5">
+            {safetyRoles.map((c) => {
+              const on = form.certs.includes(c);
+              return (
+                <button key={c} type="button" aria-pressed={on} onClick={() => toggleCert(c)} className={cx('rounded-full px-2.5 py-1 text-xs ring-1 ring-inset transition', on ? 'bg-sky-600 text-white ring-sky-600' : 'bg-white text-slate-600 ring-slate-300 hover:bg-slate-50 dark:bg-slate-800 dark:text-slate-300 dark:ring-slate-700')}>
+                  {on ? '✓ ' : ''}{c}
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {form.certs.length ? form.certs.map((c) => <Badge key={c} tone="blue">{c}</Badge>) : <span className="text-sm text-slate-500">Nessuno</span>}
+            <span className="text-xs text-slate-500">· li affida l’ufficio HR</span>
+          </div>
+        )}
       </div>
     </Modal>
   );

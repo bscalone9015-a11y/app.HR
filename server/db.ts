@@ -26,6 +26,7 @@ import type {
   WeekPlan,
 } from '../src/domain/types';
 import type { SeedData } from '../src/domain/seed';
+import { CERTIFICATIONS } from '../src/domain/constants';
 import type { Role } from '../src/domain/permissions';
 
 // Caricato con require: Vite/Vitest riscrivono `node:sqlite` in `sqlite` e non lo risolvono
@@ -53,6 +54,7 @@ export interface Db {
 export interface AppData extends SeedData {
   overtimeDecisions: Record<string, OvertimeDecision>;
   scans: ScanEvent[];
+  safetyRoles: string[];
 }
 export const MIGRATIONS: string[] = [
   // v1 — schema iniziale
@@ -326,6 +328,16 @@ export const MIGRATIONS: string[] = [
   LEFT JOIN shifts s ON s.employee_id = r.employee_id AND s.day = r.giorno_settimana
   LEFT JOIN attendance a ON a.employee_id = r.employee_id AND a.date = r.data
   LEFT JOIN leave_requests rq ON rq.rowid = r.rq_id;
+  `,
+  // v14 — catalogo dei ruoli di sicurezza (antincendio, primo soccorso, carrellista…) gestito dall'HR
+  `
+  CREATE TABLE safety_roles (
+    name       TEXT PRIMARY KEY,
+    sort_order INTEGER NOT NULL DEFAULT 0
+  );
+  INSERT INTO safety_roles (name, sort_order) VALUES
+    ('Antincendio', 1), ('Primo Soccorso', 2), ('Carrellista', 3), ('PES/PAV', 4), ('Lavori Quota', 5),
+    ('Gruista', 6), ('Saldatore EN 9606', 7), ('Preposto', 8), ('RLS', 9);
   `,
 ];
 
@@ -669,6 +681,18 @@ export const PG_MIGRATIONS: string[] = [
   END
   $ws_grant$;
   `,
+  // v3 — catalogo dei ruoli di sicurezza (antincendio, primo soccorso, carrellista…) gestito dall'HR
+  `
+  CREATE TABLE safety_roles (
+    name       TEXT PRIMARY KEY,
+    sort_order INTEGER NOT NULL DEFAULT 0
+  );
+  INSERT INTO safety_roles (name, sort_order) VALUES
+    ('Antincendio', 1), ('Primo Soccorso', 2), ('Carrellista', 3), ('PES/PAV', 4), ('Lavori Quota', 5),
+    ('Gruista', 6), ('Saldatore EN 9606', 7), ('Preposto', 8), ('RLS', 9)
+    ON CONFLICT (name) DO NOTHING;
+  ALTER TABLE safety_roles ENABLE ROW LEVEL SECURITY;
+  `,
 ];
 
 export interface BiometricCredential {
@@ -999,7 +1023,7 @@ export const repo = {
   wipe: (db: Db) =>
     db.exec(`DELETE FROM notifications; DELETE FROM biometric_credentials; DELETE FROM sessions; DELETE FROM users; DELETE FROM scans; DELETE FROM overtime_decisions; DELETE FROM shifts;
              DELETE FROM attendance; DELETE FROM justifications; DELETE FROM leave_requests; DELETE FROM employees;
-             DELETE FROM departments; DELETE FROM simulated_attendance;`),
+             DELETE FROM departments; DELETE FROM simulated_attendance; DELETE FROM safety_roles;`),
 
   simulatedKeys: async (db: Db) => new Set((await db.all<{ key: string }>('SELECT key FROM simulated_attendance')).map((r) => r.key)),
   addSimulatedKey: (db: Db, key: string) => db.run('INSERT INTO simulated_attendance (key) VALUES (?) ON CONFLICT DO NOTHING', key),
@@ -1011,6 +1035,13 @@ export const repo = {
   user: (db: Db, id: string) => one(db.get('SELECT * FROM users WHERE id = ?', id), toUser),
   /** Nome utente senza distinzione tra maiuscole e minuscole */
   userByUsername: (db: Db, username: string) => one(db.get('SELECT * FROM users WHERE lower(username) = lower(?)', username), toUser),
+  /** Accesso con nome utente (matricola) oppure con l'email, se appartiene a un solo account */
+  userByLogin: async (db: Db, login: string): Promise<UserRecord | undefined> => {
+    const byName = await repo.userByUsername(db, login);
+    if (byName || !login.includes('@')) return byName;
+    const byEmail = await repo.usersByEmail(db, login);
+    return byEmail.length === 1 ? byEmail[0] : undefined;
+  },
   userCount: (db: Db) => count(db, 'SELECT COUNT(*) AS n FROM users'),
   insertUser: (db: Db, u: UserRecord) =>
     db.run(
@@ -1029,6 +1060,18 @@ export const repo = {
     db.run('UPDATE users SET display_name = ?, department = ? WHERE id = ?', displayName, department ?? null, id),
   /** Nome del caporeparto mostrato sul reparto */
   setDepartmentLead: (db: Db, id: string, lead: string) => db.run('UPDATE departments SET lead = ? WHERE id = ?', lead, id),
+  /** Mansioni previste nel reparto (gestite dall'HR) */
+  setDepartmentRoles: (db: Db, id: string, roles: string[]) => db.run('UPDATE departments SET roles = ? WHERE id = ?', JSON.stringify(roles), id),
+  /** Account con questa email (il confronto ignora maiuscole e minuscole) */
+  usersByEmail: async (db: Db, email: string) => (await db.all('SELECT * FROM users WHERE lower(email) = lower(?)', email)).map(toUser),
+
+  // -------------------------------------------------------------------------
+  // Ruoli di sicurezza (antincendio, primo soccorso, carrellista…)
+  // -------------------------------------------------------------------------
+  safetyRoles: async (db: Db) => (await db.all<{ name: string }>('SELECT name FROM safety_roles ORDER BY sort_order, name')).map((r) => String(r.name)),
+  addSafetyRole: (db: Db, name: string) =>
+    db.run('INSERT INTO safety_roles (name, sort_order) VALUES (?, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM safety_roles))', name),
+  deleteSafetyRole: (db: Db, name: string) => db.run('DELETE FROM safety_roles WHERE name = ?', name),
 
   insertSession: (db: Db, tokenHash: string, userId: string, createdAt: string, expiresAt: string) =>
     db.run('INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)', tokenHash, userId, createdAt, expiresAt),
@@ -1099,7 +1142,7 @@ function toUser(r: Row): UserRecord {
 
 /** Snapshot completo dello stato (dataset di un singolo stabilimento: poche centinaia di righe) */
 export async function loadState(db: Db): Promise<AppData> {
-  const [departments, employees, requests, justifications, attendance, shifts, overtimeDecisions, scans] = await Promise.all([
+  const [departments, employees, requests, justifications, attendance, shifts, overtimeDecisions, scans, safetyRoles] = await Promise.all([
     repo.departments(db),
     repo.employees(db),
     repo.requests(db),
@@ -1108,8 +1151,9 @@ export async function loadState(db: Db): Promise<AppData> {
     repo.shifts(db),
     repo.overtimeDecisions(db),
     repo.scans(db),
+    repo.safetyRoles(db),
   ]);
-  return { departments, employees, requests, justifications, attendance, shifts, overtimeDecisions, scans };
+  return { departments, employees, requests, justifications, attendance, shifts, overtimeDecisions, scans, safetyRoles };
 }
 
 /** Popola il database con i dati demo (sostituendo quelli esistenti, account compresi) */
@@ -1117,6 +1161,7 @@ export async function seedDatabase(db: Db, seed: SeedData): Promise<void> {
   await db.transaction(async () => {
     await repo.wipe(db);
     for (const [i, d] of seed.departments.entries()) await repo.insertDepartment(db, d, i);
+    for (const name of CERTIFICATIONS) await repo.addSafetyRole(db, name);
     for (const [i, e] of seed.employees.entries()) await repo.upsertEmployee(db, e, i);
     for (const [employeeId, plan] of Object.entries(seed.shifts))
       for (const [day, code] of Object.entries(plan)) if (code) await repo.setShift(db, employeeId, day as WeekDay, code);

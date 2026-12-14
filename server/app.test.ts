@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Server } from 'node:http';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { AuthConfig, MeResponse, MutationResponse, Snapshot, UserAccount } from '../src/domain/api';
+import type { AuthConfig, MeResponse, MutationResponse, RegisterResponse, Snapshot, UserAccount } from '../src/domain/api';
+import { JOB_ROLE_PENDING } from '../src/domain/constants';
 import type { Justification } from '../src/domain/types';
 import { p256 } from '@noble/curves/p256';
 import { sha256 } from '@noble/hashes/sha256';
@@ -49,11 +50,11 @@ interface Client {
   cookie?: string;
 }
 
-const start = async (opts: { demo?: boolean } = {}) => {
+const start = async (opts: { demo?: boolean; registration?: boolean } = {}) => {
   db = await openTestDb();
   await seedDatabase(db, buildSeed(TODAY));
   await seedDemoUsers(db, NOW);
-  const app = await createApp({ db, clock, demo: opts.demo ?? true, limiter: new LoginLimiter(5, 15 * 60 * 1000) });
+  const app = await createApp({ db, clock, demo: opts.demo ?? true, registration: opts.registration, limiter: new LoginLimiter(5, 15 * 60 * 1000) });
   server = await new Promise<Server>((resolve) => {
     const s = app.listen(0, () => resolve(s));
   });
@@ -172,7 +173,9 @@ describe('autenticazione', () => {
     await stop();
     await start({ demo: false });
     const prod = (await anon().call<AuthConfig>('GET', '/auth/config')).body;
-    expect(prod).toEqual({ demo: false });
+    expect(prod).toMatchObject({ demo: false, registration: true });
+    expect(prod.demoAccounts).toBeUndefined();
+    expect(prod.departments).toHaveLength(6);
     // il promemoria di prova esiste solo in demo
     expect((await (await as('emp-89421')).call('POST', '/notifications/test-reminder', {})).status).toBe(403);
   });
@@ -273,10 +276,12 @@ describe('ruolo CAPOREPARTO', () => {
     expect((await capo.call('PUT', '/shifts', { employeeId: 'emp-89461', day: 'Sab', code: 'M' })).status).toBe(403);
 
     const e = employee(await capo.state(), 'emp-89421');
-    const res = await capo.call('PUT', '/employees/emp-89421', { ...e, role: 'Capoturno Presse', overtimeHours: 999, monthlyHours: 1 });
+    const res = await capo.call('PUT', '/employees/emp-89421', { ...e, role: 'Capoturno Presse', certs: ['RLS'], overtimeHours: 999, monthlyHours: 1 });
     expect(res.status).toBe(200);
     const after = employee(res.body.state, 'emp-89421');
-    expect(after.role).toBe('Capoturno Presse');
+    // mansione e ruoli di sicurezza li affida solo l'HR
+    expect(after.role).toBe(e.role);
+    expect(after.certs).toEqual(e.certs);
     expect(after.overtimeHours).toBe(e.overtimeHours); // ignorato: competenza HR
     expect(after.monthlyHours).toBe(e.monthlyHours);
 
@@ -284,7 +289,10 @@ describe('ruolo CAPOREPARTO', () => {
     expect((await capo.call('PUT', '/employees/emp-89421', { ...e, department: 'OFFICE' })).status).toBe(403);
     const created = await capo.call('POST', '/employees', { ...e, id: undefined, code: 'EMP-90010', name: 'Nuovo Operatore', overtimeHours: 50 });
     expect(created.status).toBe(201);
-    expect(employee(created.body.state, 'emp-90010').overtimeHours).toBe(0);
+    expect(employee(created.body.state, 'emp-90010')).toMatchObject({ overtimeHours: 0, role: JOB_ROLE_PENDING, certs: [] });
+    // né il catalogo dei ruoli né le mansioni del reparto
+    expect((await capo.call('POST', '/safety-roles', { name: 'Addetto evacuazione' })).status).toBe(403);
+    expect((await capo.call('PUT', `/departments/${encodeURIComponent('PRESSE HF+TAGLIO')}/roles`, { roles: ['X'] })).status).toBe(403);
   });
 
   it('non accede a timbrature QR, paghe e account', async () => {
@@ -468,7 +476,15 @@ describe('ruolo HR', () => {
     expect((await hr.call('POST', '/users', { username: 'capo.senza', password: 'PasswordSicura1', role: 'CAPOREPARTO', ...contacts })).status).toBe(400);
     const presse = { department: 'PRESSE HF+TAGLIO', jobRole: 'Operatore Pressa Taglio' };
     expect((await hr.call('POST', '/users', { password: 'PasswordSicura1', role: 'DIPENDENTE', employeeId: 'emp-89421', ...contacts, ...presse })).status).toBe(409);
-    expect((await hr.call('POST', '/users', { password: 'PasswordSicura1', role: 'DIPENDENTE', ...contacts, ...presse, jobRole: 'Pilota' })).status).toBe(400);
+    // account univoci: il telefono è già di capo.turno2
+    const dup = await hr.call('POST', '/users', { password: 'PasswordSicura1', role: 'DIPENDENTE', ...contacts, ...presse });
+    expect(dup.status).toBe(409);
+    expect(dup.body.notice?.title).toMatch(/Telefono già registrato/);
+    expect((await hr.call('POST', '/users', { username: 'altro.capo', password: 'PasswordSicura1', role: 'CAPOREPARTO', department: 'OFFICE', ...contacts, phone: '+39 333 1111111', email: 'CAPO.TURNO2@azienda.it' })).status).toBe(409);
+    // l'HR affida anche mansioni fuori elenco
+    const free = await hr.call<MutationResponse<UserAccount>>('POST', '/users', { password: 'PasswordSicura1', role: 'DIPENDENTE', ...contacts, phone: '+39 333 7777777', ...presse, jobRole: 'Capo reparto presse HF+taglio' });
+    expect(free.status, JSON.stringify(free.body)).toBe(201);
+    expect(employee(free.body.state, free.body.result!.employeeId!).role).toBe('Capo reparto presse HF+taglio');
     const list = (await hr.call<UserAccount[]>('GET', '/users')).body;
     expect(list.length).toBeGreaterThan(25);
   });
@@ -558,10 +574,16 @@ describe('gestione account HR', () => {
     expect(r.body.result).toMatchObject({ displayName: 'Paola Neri', role: 'CAPOTURNO', department: 'OFFICE', phone: '+393400001111' });
     // dipendente: cambio reparto sposta il listone
     const rossi = users.find((u) => u.username === 'emp-89421')!;
-    expect((await hr.call('PATCH', `/users/${rossi.id}`, { department: 'OFFICE', jobRole: 'Astronauta' })).status).toBe(400);
     const moved = await hr.call('PATCH', `/users/${rossi.id}`, { department: 'OFFICE', jobRole: 'Buyer' });
     expect(moved.status, JSON.stringify(moved.body)).toBe(200);
     expect(employee(moved.body.state, 'emp-89421')).toMatchObject({ department: 'OFFICE', role: 'Buyer', station: '' });
+    // cambiando di nuovo reparto la mansione resta; l'HR può affidarne una fuori elenco
+    const back = await hr.call('PATCH', `/users/${rossi.id}`, { department: 'PRESSE HF+TAGLIO' });
+    expect(employee(back.body.state, 'emp-89421')).toMatchObject({ department: 'PRESSE HF+TAGLIO', role: 'Buyer' });
+    const lead = await hr.call('PATCH', `/users/${rossi.id}`, { jobRole: 'Capo reparto presse HF+taglio' });
+    expect(employee(lead.body.state, 'emp-89421').role).toBe('Capo reparto presse HF+taglio');
+    // email di un altro account: rifiutata
+    expect((await hr.call('PATCH', `/users/${rossi.id}`, { email: users.find((u) => u.username === 'capo.laser')!.email })).status).toBe(409);
     // il dipendente resta dipendente; nessuno cambia il proprio ruolo
     expect((await hr.call('PATCH', `/users/${rossi.id}`, { role: 'HR' })).status).toBe(409);
     const me = users.find((u) => u.username === 'hr.admin')!;
@@ -827,6 +849,114 @@ describe('regole di business', () => {
 });
 
 // ============================================================================
+describe('registrazione dei nuovi lavoratori', () => {
+  const nuovo = { firstName: 'giulia', lastName: 'verdi', phone: '+39 345 111 2233', email: 'Giulia.Verdi@Example.com', department: 'WELDING LINE', password: 'PasswordSicura1' };
+
+  it('crea un lavoratore nel listone del reparto scelto ed entra subito', async () => {
+    const res = await anon().call<RegisterResponse>('POST', '/auth/register', nuovo);
+    expect(res.status, JSON.stringify(res.body)).toBe(201);
+    const { user, notice } = res.body;
+    expect(user).toMatchObject({ role: 'DIPENDENTE', displayName: 'Giulia Verdi', email: 'giulia.verdi@example.com', phone: '+393451112233', onboarded: true });
+    expect(user.username).toMatch(/^emp-\d+$/);
+    expect(notice.message).toMatch(/WELDING LINE/);
+    // la sessione è già aperta: vede solo sé stessa, con mansione e ruoli da assegnare
+    const me = client(res.headers.get('set-cookie')?.split(';')[0]);
+    const s = await me.state();
+    expect(s.employees).toHaveLength(1);
+    expect(s.employees[0]).toMatchObject({ id: user.employeeId, department: 'WELDING LINE', role: JOB_ROLE_PENDING, certs: [], station: '' });
+    expect(s.shifts[user.employeeId!]).toBeDefined();
+    // accede con la matricola o con l'email
+    expect((await anon().call('POST', '/auth/login', { username: user.username, password: nuovo.password })).status).toBe(200);
+    expect((await anon().call('POST', '/auth/login', { username: 'GIULIA.VERDI@example.com', password: nuovo.password })).status).toBe(200);
+    // il caporeparto lo trova nel listone
+    expect((await (await as('capo.welding')).state()).employees.some((e) => e.id === user.employeeId)).toBe(true);
+  });
+
+  it('un account per persona: email e telefono non si riusano', async () => {
+    expect((await anon().call('POST', '/auth/register', nuovo)).status).toBe(201);
+    const sameMail = await anon().call<RegisterResponse>('POST', '/auth/register', { ...nuovo, phone: '+39 345 999 0000' });
+    expect(sameMail.status).toBe(409);
+    expect(sameMail.body.notice.title).toMatch(/Email già registrata/);
+    const samePhone = await anon().call<RegisterResponse>('POST', '/auth/register', { ...nuovo, email: 'altra@example.com' });
+    expect(samePhone.status).toBe(409);
+    expect(samePhone.body.notice.title).toMatch(/Telefono già registrato/);
+    // anche le email degli account già esistenti
+    expect((await anon().call('POST', '/auth/register', { ...nuovo, phone: '+39 345 999 0001', email: 'paolo.ferri@workshift.example' })).status).toBe(409);
+  });
+
+  it('si sceglie solo il reparto: profilo e mansione inviati vengono ignorati', async () => {
+    const res = await anon().call<RegisterResponse>('POST', '/auth/register', { ...nuovo, role: 'HR', jobRole: 'Capo reparto', certs: ['RLS'] });
+    expect(res.status).toBe(201);
+    expect(res.body.user.role).toBe('DIPENDENTE');
+    const me = client(res.headers.get('set-cookie')?.split(';')[0]);
+    expect((await me.state()).employees[0]).toMatchObject({ role: JOB_ROLE_PENDING, certs: [] });
+    // e non può affidarsi una mansione da solo
+    expect((await me.call('POST', '/safety-roles', { name: 'Capo' })).status).toBe(403);
+  });
+
+  it('valida i dati e si può chiudere', async () => {
+    expect((await anon().call('POST', '/auth/register', { ...nuovo, department: undefined })).status).toBe(400);
+    expect((await anon().call('POST', '/auth/register', { ...nuovo, department: 'CUCINA' })).status).toBe(400);
+    expect((await anon().call('POST', '/auth/register', { ...nuovo, password: 'corta' })).status).toBe(400);
+    expect((await anon().call('POST', '/auth/register', { ...nuovo, email: 'nome@' })).status).toBe(400);
+    await stop();
+    await start({ demo: false, registration: false });
+    expect((await anon().call<AuthConfig>('GET', '/auth/config')).body).toEqual({ demo: false, registration: false });
+    expect((await anon().call('POST', '/auth/register', nuovo)).status).toBe(403);
+  });
+});
+
+// ============================================================================
+describe('mansioni e ruoli di sicurezza (solo HR)', () => {
+  it("l'HR affida mansione e ruoli a un lavoratore", async () => {
+    const hr = await as('hr.admin');
+    const e = employee(await hr.state(), 'emp-89421');
+    const res = await hr.call('PUT', '/employees/emp-89421', { ...e, role: 'Capo reparto presse HF+taglio', certs: ['Primo Soccorso', 'Antincendio'] });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(employee(res.body.state, 'emp-89421')).toMatchObject({ role: 'Capo reparto presse HF+taglio', certs: ['Primo Soccorso', 'Antincendio'] });
+    // solo ruoli del catalogo
+    expect((await hr.call('PUT', '/employees/emp-89421', { ...e, certs: ['Astronauta'] })).status).toBe(400);
+  });
+
+  it("l'HR gestisce il catalogo dei ruoli e le mansioni del reparto", async () => {
+    const hr = await as('hr.admin');
+    expect((await hr.state()).safetyRoles).toContain('Antincendio');
+    const added = await hr.call('POST', '/safety-roles', { name: 'Addetto evacuazione' });
+    expect(added.status).toBe(201);
+    expect(added.body.state.safetyRoles).toContain('Addetto evacuazione');
+    expect((await hr.call('POST', '/safety-roles', { name: 'addetto EVACUAZIONE' })).status).toBe(409);
+    const e = employee(added.body.state, 'emp-89421');
+    expect((await hr.call('PUT', '/employees/emp-89421', { ...e, certs: [...e.certs, 'Addetto evacuazione'] })).status).toBe(200);
+    // eliminare un ruolo lo toglie anche ai lavoratori
+    const removed = await hr.call('DELETE', `/safety-roles/${encodeURIComponent('Addetto evacuazione')}`, {});
+    expect(removed.status).toBe(200);
+    expect(removed.body.notice?.message).toMatch(/1 lavoratori/);
+    expect(employee(removed.body.state, 'emp-89421').certs).not.toContain('Addetto evacuazione');
+    expect((await hr.call('DELETE', `/safety-roles/${encodeURIComponent('Inesistente')}`, {})).status).toBe(404);
+
+    const dept = encodeURIComponent('PRESSE HF+TAGLIO');
+    const roles = await hr.call('PUT', `/departments/${dept}/roles`, { roles: ['Operatore Pressa HF', 'Capo reparto presse HF+taglio', 'Operatore Pressa HF'] });
+    expect(roles.status).toBe(200);
+    expect(roles.body.state.departments.find((d) => d.id === 'PRESSE HF+TAGLIO')?.roles).toEqual(['Operatore Pressa HF', 'Capo reparto presse HF+taglio']);
+    // i lavoratori vedono il catalogo ma non lo modificano
+    const emp = await as('emp-89421');
+    expect((await emp.state()).safetyRoles.length).toBeGreaterThan(5);
+    expect((await emp.call('DELETE', `/safety-roles/${encodeURIComponent('RLS')}`, {})).status).toBe(403);
+  });
+
+  it('la mansione affidata a un capo resta anche quando cambia il suo account', async () => {
+    const hr = await as('hr.admin');
+    const users = (await hr.call<UserAccount[]>('GET', '/users')).body;
+    const capo = users.find((u) => u.username === 'capo.presse')!;
+    const lead = employee(await hr.state(), capo.employeeId!);
+    expect((await hr.call('PUT', `/employees/${lead.id}`, { ...lead, role: 'Capo reparto presse HF+taglio' })).status).toBe(200);
+    const r = await hr.call('PATCH', `/users/${capo.id}`, { firstName: 'Paola', lastName: 'Neri' });
+    expect(r.status).toBe(200);
+    expect(employee(r.body.state, lead.id)).toMatchObject({ name: 'Paola Neri', role: 'Capo reparto presse HF+taglio' });
+  });
+});
+
+// ============================================================================
 describe('questionario iniziale', () => {
   // account di versioni precedenti, senza dati: il questionario serve solo a loro
   beforeEach(async () => {
@@ -843,22 +973,22 @@ describe('questionario iniziale', () => {
 
     expect((await emp.call('POST', '/onboarding', contacts)).status).toBe(400); // dati del listone mancanti
     expect((await emp.call('POST', '/onboarding', { ...contacts, phone: '333', profile })).status).toBe(400);
-    expect((await emp.call('POST', '/onboarding', { ...contacts, profile: { ...profile, role: 'Astronauta' } })).status).toBe(400);
-    // la postazione non si dichiara: anche se inviata viene ignorata (la assegna il totem)
+    // email di un altro account: rifiutata (un account per persona)
+    expect((await emp.call('POST', '/onboarding', { ...contacts, email: 'paolo.ferri@workshift.example', profile })).status).toBe(409);
+    // mansione, ruoli e postazione non si dichiarano: anche se inviati vengono ignorati (li affida l'HR, la postazione il totem)
 
     const ok = await emp.call<MutationResponse<MeResponse['user']>>('POST', '/onboarding', { ...contacts, profile });
     expect(ok.status).toBe(200);
     expect(ok.body.result).toMatchObject({ onboarded: true, phone: '+393337654321', email: 'a.rossi@example.com' });
-    expect(ok.body.notice?.message).toMatch(/mansione Operatore Pressa Taglio/);
-    expect(ok.body.notice?.message).not.toMatch(/postazione/);
+    expect(ok.body.notice?.message).not.toMatch(/mansione|postazione/);
     const me = ok.body.state.employees.find((e) => e.id === 'emp-89421');
-    expect(me).toMatchObject({ role: 'Operatore Pressa Taglio', station: 'PRESSA-HF-04', certs: ['Carrellista'], phone: '+393337654321', email: 'a.rossi@example.com' });
+    expect(me).toMatchObject({ role: 'Operatore Pressa HF', station: 'PRESSA-HF-04', certs: ['Antincendio', 'Carrellista'], phone: '+393337654321', email: 'a.rossi@example.com' });
     expect(me?.onboardedAt).toBeTruthy();
     expect((await emp.call<MeResponse>('GET', '/auth/me')).body.user.onboarded).toBe(true);
 
     // il caporeparto vede contatti e listone aggiornati
     const capo = await as('capo.presse');
-    expect((await capo.state()).employees.find((e) => e.id === 'emp-89421')).toMatchObject({ role: 'Operatore Pressa Taglio', phone: '+393337654321' });
+    expect((await capo.state()).employees.find((e) => e.id === 'emp-89421')).toMatchObject({ role: 'Operatore Pressa HF', phone: '+393337654321' });
     // le modifiche successive del caporeparto non cancellano i contatti
     const edited = await capo.call<MutationResponse<{ phone?: string }>>('PUT', '/employees/emp-89421', { ...me, status: 'In Servizio' });
     expect(edited.status).toBe(200);
@@ -890,7 +1020,7 @@ describe('questionario iniziale', () => {
 
     // il capoturno sceglie un altro reparto: perimetro e listone seguono la scelta
     const turno = await as('capoturno.laser');
-    const moved = await turno.call<MutationResponse<MeResponse['user']>>('POST', '/onboarding', { ...contacts, firstName: 'Sara', lastName: 'Fontana', department: 'WELDING LINE' });
+    const moved = await turno.call<MutationResponse<MeResponse['user']>>('POST', '/onboarding', { ...contacts, firstName: 'Sara', lastName: 'Fontana', phone: '+39 333 765 4322', email: 's.fontana@example.com', department: 'WELDING LINE' });
     expect(moved.status).toBe(200);
     expect(moved.body.result).toMatchObject({ role: 'CAPOTURNO', department: 'WELDING LINE' });
     expect(moved.body.notice?.message).toMatch(/LASER CUTTING\+ SHOT BLASTING → WELDING LINE/);
