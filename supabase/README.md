@@ -17,3 +17,10 @@ A ogni aggiornamento del `main` Supabase applica i file nuovi di `migrations/` e
   registra la versione in `schema_migrations`, la stessa tabella che legge il server all'avvio.
 - Per applicarli a mano: Supabase → SQL Editor, incolla il contenuto del file e premi *Run*.
 - `npm run db:verifica` mostra la versione dello schema e le righe di ogni tabella.
+
+## Controllare che l'integrazione abbia applicato i file
+
+- Su GitHub, nel commit del `main`, il controllo **Supabase Preview** deve risultare completato.
+- Nel database, `select version, name from supabase_migrations.schema_migrations order by version;`
+  (SQL Editor) deve elencare un file per ogni migrazione della cartella.
+- Se la tabella non esiste, l'integrazione non sta pubblicando: controlla *Deploy to production* e il branch di produzione.
