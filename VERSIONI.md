@@ -54,6 +54,7 @@ Riporta davvero l'app alla v1.12.0: il codice torna com'era, con un nuovo commit
 <!-- tabella:inizio -->
 | Versione | Data | Titolo | Parole chiave | Branch |
 |---|---|---|---|---|
+| [v1.20.0](#v1200) | 2026-12-14 | Registrazione dei nuovi lavoratori, mansioni e ruoli affidati dall'HR | `registrazione-lavoratori` | `feature/registrazione-lavoratori` |
 | [v1.19.3](#v1193) | 2026-12-14 | Supabase directory corretta per l'integrazione GitHub | `cartella-supabase` | `feature/cartella-supabase` |
 | [v1.19.2](#v1192) | 2026-12-14 | Verifica dell'integrazione GitHub di Supabase | `verifica-github` | `feature/verifica-github` |
 | [v1.19.1](#v1191) | 2026-12-13 | Guida alla cartella supabase e integrazione GitHub | `github-supabase` | `feature/github-supabase` |
@@ -87,6 +88,16 @@ Riporta davvero l'app alla v1.12.0: il codice torna com'era, con un nuovo commit
 ## Dettagli
 
 <!-- dettagli -->
+
+### v1.20.0
+
+**Registrazione dei nuovi lavoratori, mansioni e ruoli affidati dall'HR** · 2026-12-14
+
+- Parole chiave: `registrazione-lavoratori`
+- Branch: `feature/registrazione-lavoratori`
+- Modifiche:
+  - nuovo(registrazione-lavoratori): registrazione dei nuovi lavoratori con account univoci e mansioni e ruoli affidati solo dall'HR
+- Tornare a questa versione: `npm run ripristina -- v1.20.0`
 
 ### v1.19.3
 
