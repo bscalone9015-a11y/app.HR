@@ -54,6 +54,7 @@ Riporta davvero l'app alla v1.12.0: il codice torna com'era, con un nuovo commit
 <!-- tabella:inizio -->
 | Versione | Data | Titolo | Parole chiave | Branch |
 |---|---|---|---|---|
+| [v1.19.3](#v1193) | 2026-12-14 | Supabase directory corretta per l'integrazione GitHub | `cartella-supabase` | `feature/cartella-supabase` |
 | [v1.19.2](#v1192) | 2026-12-14 | Verifica dell'integrazione GitHub di Supabase | `verifica-github` | `feature/verifica-github` |
 | [v1.19.1](#v1191) | 2026-12-13 | Guida alla cartella supabase e integrazione GitHub | `github-supabase` | `feature/github-supabase` |
 | [v1.19.0](#v1190) | 2026-12-13 | Registro giornaliero e timbrature registrate ogni giorno su Supabase, tabelle in SQL | `registro-giornaliero` `app-supabase` | `feature/registro-giornaliero` |
@@ -86,6 +87,16 @@ Riporta davvero l'app alla v1.12.0: il codice torna com'era, con un nuovo commit
 ## Dettagli
 
 <!-- dettagli -->
+
+### v1.19.3
+
+**Supabase directory corretta per l'integrazione GitHub** · 2026-12-14
+
+- Parole chiave: `cartella-supabase`
+- Branch: `feature/cartella-supabase`
+- Modifiche:
+  - correggi(cartella-supabase): nell'integrazione GitHub la Supabase directory è la radice del repository (.)
+- Tornare a questa versione: `npm run ripristina -- v1.19.3`
 
 ### v1.19.2
 
