@@ -54,6 +54,7 @@ Riporta davvero l'app alla v1.12.0: il codice torna com'era, con un nuovo commit
 <!-- tabella:inizio -->
 | Versione | Data | Titolo | Parole chiave | Branch |
 |---|---|---|---|---|
+| [v1.22.0](#v1220) | 2026-12-14 | Home con il profilo, La mia area e Gestione reparto nella barra, richieste in riquadri, titoli in evidenza | `home-profilo` | `feature/home-profilo` |
 | [v1.21.0](#v1210) | 2026-12-14 | Mansioni con gerarchia dei permessi, barra in basso con QR lavoratore e luminosità costante | `gerarchia-mansioni` | `feature/gerarchia-mansioni` |
 | [v1.20.0](#v1200) | 2026-12-14 | Registrazione dei nuovi lavoratori, mansioni e ruoli affidati dall'HR | `registrazione-lavoratori` | `feature/registrazione-lavoratori` |
 | [v1.19.3](#v1193) | 2026-12-14 | Supabase directory corretta per l'integrazione GitHub | `cartella-supabase` | `feature/cartella-supabase` |
@@ -89,6 +90,16 @@ Riporta davvero l'app alla v1.12.0: il codice torna com'era, con un nuovo commit
 ## Dettagli
 
 <!-- dettagli -->
+
+### v1.22.0
+
+**Home con il profilo, La mia area e Gestione reparto nella barra, richieste in riquadri, titoli in evidenza** · 2026-12-14
+
+- Parole chiave: `home-profilo`
+- Branch: `feature/home-profilo`
+- Modifiche:
+  - migliora(home-profilo): home con il profilo, barra con La mia area e Gestione reparto, richieste in riquadri per lavoratore, titoli centrati
+- Tornare a questa versione: `npm run ripristina -- v1.22.0`
 
 ### v1.21.0
 
