@@ -1,13 +1,14 @@
 import { useEffect, useState } from 'react';
 import { Toaster } from './components/ui/Toaster';
-import { Badge, Button, cx } from './components/ui/primitives';
-import { can, ROLE_LABEL } from './domain/permissions';
+import { Badge, Button, Card, cx } from './components/ui/primitives';
+import { can, ROLE_LABEL, type SessionUser } from './domain/permissions';
 import { BiometricOffer, BiometricSettings } from './features/auth/BiometricSettings';
 import { ChangePasswordModal } from './features/auth/ChangePasswordModal';
 import { LoginPage } from './features/auth/LoginPage';
 import { NotificationBell } from './features/notifications/NotificationBell';
-import { EmployeeView, isPersonalPage } from './features/employee/EmployeeView';
-import { ManagerView } from './features/manager/ManagerView';
+import { AREA_PAGE, EmployeeView, isPersonalPage } from './features/employee/EmployeeView';
+import { DEPT_PAGE, isManagerPage, ManagerView } from './features/manager/ManagerView';
+import { PageHeader } from './components/PageTiles';
 import { biometricName } from './lib/biometric';
 import { usePage } from './lib/usePage';
 import { OnboardingWizard } from './features/onboarding/OnboardingWizard';
@@ -105,35 +106,38 @@ function Workspace() {
   const leadPending = requests.filter((r) => r.status === 'In attesa' && r.department === user.department).length
     + justifications.filter((j) => j.status === 'In attesa' && j.department === user.department).length;
   const hrManage = isHr && view === 'manage';
-  const dockItems: DockItem[] = isHr
-    ? hrManage
-      ? [
-          { id: null, label: 'Home', icon: 'home' },
-          { id: 'approvals', label: 'Permessi', icon: 'check' },
-          { id: 'users', label: 'Utenti', icon: 'key' },
-          { id: 'assignments', label: 'Mansioni', icon: 'badge' },
-        ]
-      : [
-          { id: null, label: 'Home', icon: 'home' },
-          { id: 'me-ferie', label: 'Ferie', icon: 'calendar' },
-          { id: 'me-turni', label: 'Turni', icon: 'clock' },
-          { id: 'me-profilo', label: 'Profilo', icon: 'user' },
-        ]
-    : isEmployee
+  // pagine personali di chi è collegato (per l'HR in "Vista dipendente": del lavoratore scelto)
+  const personalId = showEmployee ? employeeId : user.employeeId;
+  const area: DockItem = { id: AREA_PAGE, label: 'La mia area', icon: 'grid', badge: teamPending };
+  const reparto: DockItem = { id: DEPT_PAGE, label: 'Gestione reparto', icon: 'factory', badge: leadPending };
+  const dockItems: DockItem[] = hrManage
+    ? [
+        { id: null, label: 'Home', icon: 'home' },
+        { id: 'approvals', label: 'Permessi', icon: 'check' },
+        { id: 'users', label: 'Utenti', icon: 'key' },
+        { ...reparto, badge: 0 },
+      ]
+    : showEmployee
       ? [
           { id: null, label: 'Home', icon: 'home' },
           { id: 'me-ferie', label: 'Ferie', icon: 'calendar' },
           teamIds.size ? { id: 'me-squadra', label: 'Squadra', icon: 'users', badge: teamPending } : { id: 'me-turni', label: 'Turni', icon: 'clock' },
-          { id: 'me-profilo', label: 'Profilo', icon: 'user' },
+          { ...area, badge: 0 },
         ]
       : [
+          // caporeparto e capoturno: la propria area personale e la gestione del reparto
           { id: null, label: 'Home', icon: 'home' },
+          { ...area, badge: teamPending },
           { id: 'approvals', label: 'Permessi', icon: 'check', badge: leadPending },
-          { id: 'me-ferie', label: 'Ferie', icon: 'calendar' },
-          { id: 'me-profilo', label: 'Profilo', icon: 'user' },
+          { ...reparto, badge: 0 },
         ];
   // HR in gestione non ha un badge personale: il QR apre la postazione di lettura delle timbrature
-  const dockCenter = hrManage ? { id: 'scans', label: 'Timbrature QR' } : { id: 'me-badge', label: 'QR lavoratore: badge per le timbrature' };
+  const dockCenter = hrManage && !user.employeeId ? { id: 'scans', label: 'Timbrature QR' } : { id: 'me-badge', label: 'QR lavoratore: badge per le timbrature' };
+  // la voce della barra accesa: la pagina stessa o la sezione che la contiene
+  const dockPages = [dockCenter.id, ...dockItems.map((d) => d.id)];
+  const inDock = (id: string | null) => id === dockCenter.id || dockItems.some((d) => d.id === id);
+  const dockPage = inDock(page) ? page : isPersonalPage(page) && inDock(AREA_PAGE) ? AREA_PAGE : isManagerPage(page) && inDock(DEPT_PAGE) ? DEPT_PAGE : page;
+  const personalRoute = page === null || page === AREA_PAGE || isPersonalPage(page);
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 dark:text-slate-100">
@@ -179,21 +183,48 @@ function Workspace() {
       </header>
       <main className="mx-auto max-w-7xl px-4 pb-28 pt-5">
         <BiometricOffer />
-        {showEmployee ? (
-          <EmployeeView employeeId={employeeId} canSimulateScans={can(user, 'scans.manage')} page={page} onOpen={go} />
-        ) : user.employeeId && isPersonalPage(page) ? (
-          // caporeparto e capoturno: anche loro timbrano al tornello e chiedono ferie/permessi
-          <EmployeeView employeeId={user.employeeId} page={page} onOpen={go} />
+        {showEmployee || (personalRoute && personalId) ? (
+          // home (profilo), La mia area e pagine personali: anche i capi timbrano e chiedono ferie/permessi
+          <EmployeeView employeeId={personalId ?? ''} canSimulateScans={can(user, 'scans.manage')} page={page} onOpen={go} dockPages={dockPages} />
+        ) : personalRoute ? (
+          <AccountHome user={user} />
         ) : (
-          <div className="space-y-6">
-            {!page && user.employeeId && <EmployeeView employeeId={user.employeeId} onOpen={go} title="La mia area" />}
-            <ManagerView user={user} page={page} onOpen={go} />
-          </div>
+          <ManagerView user={user} page={page} onOpen={go} dockPages={dockPages} />
         )}
       </main>
-      <BottomDock items={dockItems} center={dockCenter} page={page} onOpen={go} />
+      <BottomDock items={dockItems} center={dockCenter} page={dockPage} onOpen={go} />
       <ChangePasswordModal open={pwdOpen} onClose={() => setPwdOpen(false)} />
       <BiometricSettings open={bioOpen} onClose={() => setBioOpen(false)} />
+    </div>
+  );
+}
+
+/** Home di un account senza lavoratore collegato (es. ufficio HR): i dettagli del profilo */
+function AccountHome({ user }: { user: SessionUser }) {
+  const initials = user.displayName.split(' ').map((p) => p[0]).join('').slice(0, 2).toUpperCase();
+  const rows = [
+    ['Ruolo', ROLE_LABEL[user.role]],
+    ['Utente', user.username],
+    ['Reparto', user.department ?? 'Tutti i reparti'],
+    ['Email', user.email],
+    ['Telefono', user.phone],
+  ].filter((r): r is [string, string] => !!r[1]);
+  return (
+    <div data-testid="account-home">
+      <PageHeader title="Il mio profilo" />
+      <div className="mx-auto max-w-3xl">
+        <Card>
+          <div className="flex items-start gap-4">
+            <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-brand-600 text-lg font-bold text-white">{initials}</div>
+            <div className="min-w-0 flex-1">
+              <h2 className="text-lg font-semibold" data-testid="profile-name">{user.displayName}</h2>
+              <dl className="mt-3 grid grid-cols-1 gap-y-1.5 text-sm sm:grid-cols-2">
+                {rows.map(([k, v]) => <div key={k}><dt className="inline text-slate-500">{k}: </dt><dd className="inline font-medium">{v}</dd></div>)}
+              </dl>
+            </div>
+          </div>
+        </Card>
+      </div>
     </div>
   );
 }

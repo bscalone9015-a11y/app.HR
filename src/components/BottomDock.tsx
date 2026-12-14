@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { cx } from './ui/primitives';
 
-export type DockIcon = 'home' | 'calendar' | 'clock' | 'user' | 'users' | 'check' | 'key' | 'badge';
+export type DockIcon = 'home' | 'calendar' | 'clock' | 'user' | 'users' | 'check' | 'key' | 'badge' | 'grid' | 'factory';
 
 export interface DockItem {
   /** Pagina da aprire (null = home) */
@@ -49,6 +49,20 @@ const PATHS: Record<DockIcon, ReactNode> = {
       <path d="m11 12 9-9M17 6l3 3M14 9l2 2" />
     </>
   ),
+  grid: (
+    <>
+      <rect x="3" y="3" width="7.5" height="7.5" rx="2" />
+      <rect x="13.5" y="3" width="7.5" height="7.5" rx="2" />
+      <rect x="3" y="13.5" width="7.5" height="7.5" rx="2" />
+      <rect x="13.5" y="13.5" width="7.5" height="7.5" rx="2" />
+    </>
+  ),
+  factory: (
+    <>
+      <path d="M3 21V10l5 3V10l5 3V10l5 3V4h3v17z" />
+      <path d="M7 17h2M12 17h2M17 17h1" />
+    </>
+  ),
   badge: (
     <>
       <rect x="4" y="3" width="16" height="18" rx="2" />
@@ -92,14 +106,15 @@ export function BottomDock({ items, center, page, onOpen }: {
         data-testid={`dock-${it.id ?? 'home'}`}
         aria-current={active ? 'page' : undefined}
         className={cx(
-          'relative flex min-w-0 flex-1 flex-col items-center gap-0.5 rounded-xl py-1.5 text-[11px] font-medium transition active:scale-95',
+          'relative flex min-w-0 flex-1 flex-col items-center justify-start gap-0.5 rounded-xl py-1.5 text-[11px] font-medium leading-tight transition active:scale-95',
           active ? 'text-blue-600 dark:text-sky-400' : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200',
         )}
       >
         <svg viewBox="0 0 24 24" className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
           {PATHS[it.icon]}
         </svg>
-        <span className="max-w-full truncate px-0.5">{it.label}</span>
+        {/* etichette lunghe (es. "Gestione reparto") su due righe invece di tagliarle */}
+        <span className="line-clamp-2 max-w-full break-words px-0.5 text-center">{it.label}</span>
         {!!it.badge && <span className="absolute right-[18%] top-0.5 min-w-[1.1rem] rounded-full bg-rose-600 px-1 text-[10px] font-semibold leading-4 text-white">{it.badge}</span>}
       </button>
     );

@@ -42,9 +42,18 @@ export const TABS = [
   { id: 'assignments', label: 'Mansioni & Ruoli', cap: 'assignments.manage', icon: '🦺', desc: 'Affida mansioni e ruoli (antincendio, primo soccorso, carrellista…)' },
 ] as const satisfies readonly { id: string; label: string; cap: Capability; icon: string; desc: string; only?: readonly Role[] }[];
 type TabId = (typeof TABS)[number]['id'];
+/** Sezione "Gestione reparto": riepilogo e pulsanti delle funzioni del capo */
+export const DEPT_PAGE = 'reparto';
 export const isManagerPage = (id: string | null): id is TabId => TABS.some((t) => t.id === id);
 
-export function ManagerView({ user, page = null, onOpen, title }: { user: SessionUser; page?: string | null; onOpen: (id: string | null) => void; title?: string }) {
+export function ManagerView({ user, page = null, onOpen, title, dockPages = [] }: {
+  user: SessionUser;
+  page?: string | null;
+  onOpen: (id: string | null) => void;
+  title?: string;
+  /** Pagine aperte dalla barra in basso: senza tasto Indietro */
+  dockPages?: (string | null)[];
+}) {
   const departments = useApp((s) => s.departments);
   const employees = useApp((s) => s.employees);
   const requests = useApp((s) => s.requests);
@@ -91,6 +100,7 @@ export function ManagerView({ user, page = null, onOpen, title }: { user: Sessio
   if (!active)
     return (
     <div className="space-y-4" data-testid="manager-home">
+      <PageHeader title={title ?? 'Gestione reparto'} subtitle={allDepartments ? 'Tutti i reparti' : deptId} />
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         {isDeptLead(user.role) ? (
           // caporeparto e capoturno: solo la soglia massima di assenti con la barra
@@ -120,7 +130,6 @@ export function ManagerView({ user, page = null, onOpen, title }: { user: Sessio
       </div>
 
       <PageTiles
-        title={title ?? 'Gestione reparto'}
         onOpen={onOpen}
         tiles={tabs.map((t) => ({ id: t.id, label: t.label, icon: t.icon, desc: t.desc, testId: `tab-${t.id}`, badge: t.id === 'approvals' ? counters.approvals : t.id === 'overtime' ? counters.overtime : t.id === 'waiting' ? waiting : t.id === 'assignments' ? counters.unassigned : 0 }))}
       />
@@ -130,7 +139,7 @@ export function ManagerView({ user, page = null, onOpen, title }: { user: Sessio
   const current = tabs.find((t) => t.id === active)!;
   return (
     <div data-testid={`page-${active}`}>
-      <PageHeader title={current.label} onBack={() => onOpen(null)}>
+      <PageHeader title={current.label} onBack={dockPages.includes(active) ? undefined : () => onOpen(DEPT_PAGE)} backLabel="Gestione reparto">
         {deptPicker ?? <span data-testid="dept-locked" className="rounded-lg bg-slate-100 px-3 py-1.5 text-sm font-semibold dark:bg-slate-800">{deptId}</span>}
       </PageHeader>
       <div className="space-y-4">

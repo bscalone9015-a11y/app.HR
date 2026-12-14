@@ -10,13 +10,15 @@ import { ShiftsAndHistory } from './ShiftsAndHistory';
 import { ApprovalsPanel } from '../manager/ApprovalsPanel';
 import { managedEmployees } from '../../domain/hierarchy';
 
-/** Pagine dell'area personale, aperte dai pulsanti della home */
+/** Sezione "La mia area": i pulsanti delle funzioni personali */
+export const AREA_PAGE = 'area';
+
+/** Pagine dell'area personale. Il badge QR si apre dal pulsante centrale della barra in basso. */
 export const PERSONAL_PAGES = [
-  { id: 'me-badge', label: 'Il mio badge QR', icon: '▣', desc: 'Codice per il tornello e timbrature di oggi' },
+  { id: 'me-badge', label: 'QR lavoratore', icon: '▣', desc: 'Codice per il tornello e timbrature di oggi' },
   { id: 'me-ferie', label: 'Richiesta ferie/permessi', icon: '📅', desc: 'Calendario, modalità di richiesta e stato' },
   { id: 'me-turni', label: 'Turni e storico', icon: '🕒', desc: 'I tuoi turni e lo storico presenze' },
   { id: 'me-timbrature', label: 'Timbrature e giustificative', icon: '✎', desc: 'Mancate timbrature e ritardi da giustificare' },
-  { id: 'me-profilo', label: 'Profilo', icon: '👤', desc: 'Dati personali, contatti e abilitazioni' },
   { id: 'me-assenteismo', label: 'Assenteismo reparto', icon: '📊', desc: 'Livello live delle assenze del reparto' },
   { id: 'me-squadra', label: 'La mia squadra', icon: '👥', desc: 'Permessi e giustificative di chi gestisci' },
 ] as const;
@@ -25,16 +27,16 @@ export const isPersonalPage = (id: string | null): id is PersonalPage => PERSONA
 
 /**
  * Area personale del lavoratore (dipendenti e anche capi, che timbrano al tornello).
- * Home: subito il badge QR (si rinnova ogni 30 s) e il codice dipendente, poi i pulsanti
- * che aprono una pagina per ogni funzione. canSimulateScans abilita la simulazione (HR).
+ * Home: i dettagli del profilo. "La mia area": i pulsanti che aprono una pagina per ogni funzione.
+ * canSimulateScans abilita la simulazione delle timbrature (HR).
  */
-export function EmployeeView({ employeeId, canSimulateScans = false, page = null, onOpen, title }: {
+export function EmployeeView({ employeeId, canSimulateScans = false, page = null, onOpen, dockPages = [] }: {
   employeeId: string;
   canSimulateScans?: boolean;
   page?: string | null;
   onOpen: (id: string | null) => void;
-  /** Titolo della sezione pulsanti (es. "La mia area" per i capi) */
-  title?: string;
+  /** Pagine aperte dalla barra in basso: senza tasto Indietro */
+  dockPages?: (string | null)[];
 }) {
   const employees = useApp((s) => s.employees);
   const departments = useApp((s) => s.departments);
@@ -52,19 +54,22 @@ export function EmployeeView({ employeeId, canSimulateScans = false, page = null
 
   if (!employee || !department || !snap) return <EmptyState>Seleziona un lavoratore per accedere alla vista dipendente.</EmptyState>;
 
-  const qr = <QrBadge employee={employee} department={department} canSimulate={canSimulateScans} />;
   const current = isPersonalPage(page) ? PERSONAL_PAGES.find((p) => p.id === page) : undefined;
 
   if (current)
     return (
       <div data-testid={`page-${current.id}`}>
-        <PageHeader title={current.label} onBack={() => onOpen(null)} />
+        {/* le pagine della barra in basso (QR, Ferie…) non hanno Indietro; le altre tornano a La mia area */}
+        <PageHeader
+          title={current.label}
+          onBack={current.id === 'me-badge' || dockPages.includes(current.id) ? undefined : () => onOpen(AREA_PAGE)}
+          backLabel="La mia area"
+        />
         <div className="mx-auto max-w-3xl space-y-4">
-          {current.id === 'me-badge' && qr}
+          {current.id === 'me-badge' && <QrBadge employee={employee} department={department} canSimulate={canSimulateScans} />}
           {current.id === 'me-ferie' && <LeaveCalendar employee={employee} />}
           {current.id === 'me-turni' && <ShiftsAndHistory employee={employee} />}
           {current.id === 'me-timbrature' && <MissedPunchCard employee={employee} />}
-          {current.id === 'me-profilo' && <ProfileCard employee={employee} department={department} />}
           {current.id === 'me-squadra' && (
             team.length ? (
               <>
@@ -88,19 +93,29 @@ export function EmployeeView({ employeeId, canSimulateScans = false, page = null
       </div>
     );
 
-  const pending = justifications.filter((j) => j.employeeId === employee.id && j.status === 'In attesa').length;
-  const ids = new Set(team.map((e) => e.id));
-  const teamPending = requests.filter((r) => ids.has(r.employeeId) && r.status === 'In attesa').length + justifications.filter((j) => ids.has(j.employeeId) && j.status === 'In attesa').length;
-  const tiles: Tile[] = PERSONAL_PAGES.filter((p) => p.id !== 'me-badge' && (p.id !== 'me-squadra' || team.length > 0)).map((p) => ({
-    ...p,
-    badge: p.id === 'me-timbrature' ? pending : p.id === 'me-squadra' ? teamPending : 0,
-  }));
+  if (page === AREA_PAGE) {
+    const pending = justifications.filter((j) => j.employeeId === employee.id && j.status === 'In attesa').length;
+    const ids = new Set(team.map((e) => e.id));
+    const teamPending = requests.filter((r) => ids.has(r.employeeId) && r.status === 'In attesa').length + justifications.filter((j) => ids.has(j.employeeId) && j.status === 'In attesa').length;
+    const tiles: Tile[] = PERSONAL_PAGES.filter((p) => p.id !== 'me-badge' && (p.id !== 'me-squadra' || team.length > 0)).map((p) => ({
+      ...p,
+      badge: p.id === 'me-timbrature' ? pending : p.id === 'me-squadra' ? teamPending : 0,
+    }));
+    return (
+      <div data-testid="page-area">
+        <PageHeader title="La mia area" subtitle="Permessi, timbrature, turni e altro" />
+        <div className="mx-auto max-w-3xl"><PageTiles tiles={tiles} onOpen={onOpen} /></div>
+      </div>
+    );
+  }
 
-  // Appena entrato il lavoratore vede subito il badge QR e il suo codice dipendente
+  // home: appena entrato il lavoratore vede i dettagli del suo profilo
   return (
-    <div className="grid gap-4 lg:grid-cols-[minmax(0,26rem)_1fr] lg:items-start" data-testid="personal-home">
-      <div>{qr}</div>
-      <PageTiles title={title ?? 'La mia area'} tiles={tiles} onOpen={onOpen} />
+    <div data-testid="personal-home">
+      <PageHeader title="Il mio profilo" />
+      <div className="mx-auto max-w-3xl space-y-4">
+        <ProfileCard employee={employee} department={department} />
+      </div>
     </div>
   );
 }

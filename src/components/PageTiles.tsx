@@ -34,21 +34,39 @@ export function PageTiles({ title, tiles, onOpen }: { title?: string; tiles: Til
   );
 }
 
-/** Intestazione di una pagina aperta da un pulsante, con il ritorno alla home */
-export function PageHeader({ title, onBack, children }: { title: string; onBack: () => void; children?: ReactNode }) {
+/**
+ * Titolo della pagina: fascia blu con la scritta bianca centrata. Il tasto Indietro c'è solo
+ * nelle pagine dentro una sezione (La mia area, Gestione reparto…): alle pagine principali si
+ * arriva dalla barra in basso. children: comandi sotto il titolo (es. scelta del reparto).
+ */
+export function PageHeader({ title, subtitle, onBack, backLabel, children }: {
+  title: string;
+  subtitle?: string;
+  onBack?: () => void;
+  /** Dove riporta il tasto Indietro (per i lettori di schermo) */
+  backLabel?: string;
+  children?: ReactNode;
+}) {
   return (
-    <div className="mb-4 flex flex-wrap items-center gap-3">
-      <button
-        type="button"
-        onClick={onBack}
-        data-testid="page-back"
-        aria-label="Indietro, torna alla home"
-        className="inline-flex min-h-[2.75rem] items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-base font-semibold text-white shadow-sm transition hover:bg-blue-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 focus-visible:ring-offset-2 active:scale-[0.97]"
-      >
-        <span aria-hidden className="text-xl leading-none">‹</span> Indietro
-      </button>
-      <h1 className="min-w-0 flex-1 text-lg font-semibold" data-testid="page-title">{title}</h1>
-      {children}
+    <div className="mb-4 space-y-3">
+      <div className="relative flex min-h-[3.5rem] items-center justify-center rounded-2xl bg-blue-600 px-14 py-3 text-center text-white shadow-md dark:bg-blue-700">
+        {onBack && (
+          <button
+            type="button"
+            onClick={onBack}
+            data-testid="page-back"
+            aria-label={`Indietro, torna a ${backLabel ?? 'la sezione'}`}
+            className="absolute left-2 top-1/2 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-xl bg-white/15 text-2xl font-semibold leading-none text-white transition hover:bg-white/25 focus:outline-none focus-visible:ring-2 focus-visible:ring-white active:scale-95"
+          >
+            <span aria-hidden>‹</span>
+          </button>
+        )}
+        <div className="min-w-0">
+          <h1 className="text-lg font-bold leading-tight tracking-tight sm:text-xl" data-testid="page-title">{title}</h1>
+          {subtitle && <p className="mt-0.5 text-xs text-blue-100">{subtitle}</p>}
+        </div>
+      </div>
+      {children && <div className="flex flex-wrap items-center justify-center gap-2">{children}</div>}
     </div>
   );
 }
