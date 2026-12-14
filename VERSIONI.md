@@ -54,6 +54,7 @@ Riporta davvero l'app alla v1.12.0: il codice torna com'era, con un nuovo commit
 <!-- tabella:inizio -->
 | Versione | Data | Titolo | Parole chiave | Branch |
 |---|---|---|---|---|
+| [v1.21.0](#v1210) | 2026-12-14 | Mansioni con gerarchia dei permessi, barra in basso con QR lavoratore e luminosità costante | `gerarchia-mansioni` | `feature/gerarchia-mansioni` |
 | [v1.20.0](#v1200) | 2026-12-14 | Registrazione dei nuovi lavoratori, mansioni e ruoli affidati dall'HR | `registrazione-lavoratori` | `feature/registrazione-lavoratori` |
 | [v1.19.3](#v1193) | 2026-12-14 | Supabase directory corretta per l'integrazione GitHub | `cartella-supabase` | `feature/cartella-supabase` |
 | [v1.19.2](#v1192) | 2026-12-14 | Verifica dell'integrazione GitHub di Supabase | `verifica-github` | `feature/verifica-github` |
@@ -88,6 +89,16 @@ Riporta davvero l'app alla v1.12.0: il codice torna com'era, con un nuovo commit
 ## Dettagli
 
 <!-- dettagli -->
+
+### v1.21.0
+
+**Mansioni con gerarchia dei permessi, barra in basso con QR lavoratore e luminosità costante** · 2026-12-14
+
+- Parole chiave: `gerarchia-mansioni`
+- Branch: `feature/gerarchia-mansioni`
+- Modifiche:
+  - nuovo(gerarchia-mansioni): catalogo delle mansioni con gerarchia dei permessi, barra in basso con QR lavoratore e luminosità costante
+- Tornare a questa versione: `npm run ripristina -- v1.21.0`
 
 ### v1.20.0
 
