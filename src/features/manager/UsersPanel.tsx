@@ -4,6 +4,7 @@ import type { CreateUserInput, UserAccount } from '../../domain/api';
 import { isDeptLead, ROLE_LABEL, ROLES, type Role } from '../../domain/permissions';
 import type { DepartmentId } from '../../domain/types';
 import { useApp } from '../../store/appStore';
+import { jobRoleOptions } from '../../domain/hierarchy';
 import { toast } from '../../store/toastStore';
 import { Badge, Button, Card, EmptyState, Field, inputCls, Modal, TableWrap, td, th } from '../../components/ui/primitives';
 import { formatDateTime } from '../../lib/dates';
@@ -134,6 +135,7 @@ type Candidate = { id: string; name: string; code: string; department: Departmen
 function CreateUserModal({ open, onClose, onCreated, candidates }: { open: boolean; onClose: () => void; onCreated: () => void; candidates: Candidate[] }) {
   const run = useApp((s) => s.run);
   const departments = useApp((s) => s.departments);
+  const catalog = useApp((s) => s.jobRoles);
   const employees = useApp((s) => s.employees);
   const [role, setRole] = useState<Role | undefined>();
   const [linked, setLinked] = useState<string | undefined>();
@@ -230,7 +232,7 @@ function CreateUserModal({ open, onClose, onCreated, candidates }: { open: boole
     });
   if (isEmployee)
     questions.push(
-      { id: 'jobRole', title: 'Qual è la sua mansione?', hint: 'La macchina la registra il totem alla scansione del QR', valid: !!jobRole, error: 'Seleziona la mansione.', render: (advance) => <ChoiceAnswer name="jobRole" value={jobRole} onPick={setJobRole} advance={advance} choices={keepCurrent(dept?.roles, linkedEmployee?.role).map((r) => ({ value: r, label: r }))} /> },
+      { id: 'jobRole', title: 'Qual è la sua mansione?', hint: 'La macchina la registra il totem alla scansione del QR', valid: !!jobRole, error: 'Seleziona la mansione.', render: (advance) => <ChoiceAnswer name="jobRole" value={jobRole} onPick={setJobRole} advance={advance} choices={jobRoleOptions(catalog, keepCurrent(dept?.roles, linkedEmployee?.role)).map((r) => ({ value: r, label: r, detail: catalog.find((c) => c.name === r)?.manager ? `gestita da ${catalog.find((c) => c.name === r)?.manager}` : undefined }))} /> },
     );
   const effectiveUsername = username.trim() || (isEmployee ? code.toLowerCase() : suggestUsername(firstName, lastName));
   questions.push(
@@ -333,6 +335,7 @@ function ResetPasswordModal({ user, onClose }: { user: UserAccount | null; onClo
 function EditUserModal({ user, isMe, onClose, onSaved }: { user: UserAccount | null; isMe: boolean; onClose: () => void; onSaved: () => void }) {
   const run = useApp((s) => s.run);
   const departments = useApp((s) => s.departments);
+  const catalog = useApp((s) => s.jobRoles);
   const employees = useApp((s) => s.employees);
   const employee = employees.find((e) => e.id === user?.employeeId);
   const [firstName, setFirstName] = useState('');
@@ -357,7 +360,7 @@ function EditUserModal({ user, isMe, onClose, onSaved }: { user: UserAccount | n
   if (!user) return null;
   const isEmployee = user.role === 'DIPENDENTE';
   const dept = departments.find((d) => d.id === department);
-  const jobRoles = dept ? (employee && employee.department === dept.id && !dept.roles.includes(employee.role) ? [employee.role, ...dept.roles] : dept.roles) : [];
+  const jobRoles = jobRoleOptions(catalog, dept?.roles, employee?.role);
   const phone = `${prefix}${number.replace(/\s/g, '')}`;
   const needsDept = isEmployee || isDeptLead(role);
   const valid = firstName.trim() && lastName.trim() && isValidPhone(phone) && isValidEmail(email) && (!needsDept || department) && (!isEmployee || jobRoles.includes(jobRole));

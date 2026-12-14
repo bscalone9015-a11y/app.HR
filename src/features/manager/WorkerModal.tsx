@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { JOB_ROLE_PENDING } from '../../domain/constants';
+import { jobRoleOptions } from '../../domain/hierarchy';
 import { DEPARTMENT_IDS, EMPLOYEE_STATUSES, type Department, type DepartmentId, type Employee, type EmployeeStatus } from '../../domain/types';
 import { can, type SessionUser } from '../../domain/permissions';
 import { useApp, type EmployeeInput } from '../../store/appStore';
@@ -37,6 +38,7 @@ export function WorkerModal({ open, onClose, department, editing, user }: {
   // mansione e ruoli di sicurezza (antincendio, primo soccorso…) li affida solo l'HR
   const assigns = can(user, 'assignments.manage');
   const safetyRoles = useApp((s) => s.safetyRoles);
+  const jobRoles = useApp((s) => s.jobRoles);
   const upsert = useApp((s) => s.upsertEmployee);
   const employees = useApp((s) => s.employees);
   const departments = useApp((s) => s.departments);
@@ -74,6 +76,8 @@ export function WorkerModal({ open, onClose, department, editing, user }: {
 
   const live = editing ? liveStationOf(editing.id, attendance, todayISO()) : undefined;
   const dept = departments.find((d) => d.id === form.department) ?? department;
+  const roleOptions = [JOB_ROLE_PENDING, ...jobRoleOptions(jobRoles, dept.roles, form.role).filter((r) => r !== JOB_ROLE_PENDING)];
+  const manager = jobRoles.find((r) => r.name === form.role)?.manager;
   const set = <K extends keyof EmployeeInput>(k: K, v: EmployeeInput[K]) => setForm((f) => ({ ...f, [k]: v }));
   const toggleCert = (c: string) => set('certs', form.certs.includes(c) ? form.certs.filter((x) => x !== c) : [...form.certs, c]);
 
@@ -149,13 +153,13 @@ export function WorkerModal({ open, onClose, department, editing, user }: {
             </select>
           )}
         </Field>
-        <Field label="Mansione" hint={assigns ? 'Scegli dall’elenco del reparto o scrivine una (es. Capo reparto presse HF+taglio)' : 'La affida l’ufficio HR'}>
+        <Field label="Mansione" hint={assigns ? (manager ? `Gestita da: ${manager}` : 'Scegli dall’elenco (le aggiungi in Mansioni & Ruoli)') : 'La affida l’ufficio HR'}>
           {(id) =>
             assigns ? (
-              <>
-                <input id={id} name="jobRole" list="roles-list" className={inputCls} value={form.role} onChange={(e) => set('role', e.target.value)} data-testid="worker-role" />
-                <datalist id="roles-list">{dept.roles.map((r) => <option key={r} value={r} />)}</datalist>
-              </>
+              // menu vero (non suggerimenti): sull'iPhone le proposte di un campo di testo non compaiono
+              <select id={id} name="jobRole" className={inputCls} value={form.role} onChange={(e) => set('role', e.target.value)} data-testid="worker-role">
+                {roleOptions.map((r) => <option key={r} value={r}>{r}</option>)}
+              </select>
             ) : (
               <p id={id} className="rounded-lg bg-slate-100 px-3 py-2 text-sm dark:bg-slate-800" data-testid="worker-role-readonly">{form.role || JOB_ROLE_PENDING}</p>
             )

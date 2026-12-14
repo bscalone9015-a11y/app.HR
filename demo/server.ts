@@ -48,6 +48,8 @@ import {
   safetyRoleSchema,
   departmentRolesSchema,
   emptySchema,
+  jobRoleSchema,
+  jobRoleManagerSchema,
 } from '../server/schemas';
 import { linkAllLeads } from '../server/leads';
 import { AppError, createServices, type ServiceResult } from '../server/services';
@@ -321,6 +323,7 @@ export async function startDemoServer() {
         return await mutation(a, await services.decideOvertime(a, id(/^\/api\/overtime\/([^/]+)\/decision$/), parse(decisionSchema, body).decision));
       if (path === '/api/users') return await mutation(a, await services.createUser(a, parse(createUserSchema, body)), 201);
       if (path === '/api/safety-roles') return await mutation(a, await services.addSafetyRole(a, parse(safetyRoleSchema, body)), 201);
+      if (path === '/api/job-roles') return await mutation(a, await services.addJobRole(a, parse(jobRoleSchema, body)), 201);
       if (path === '/api/notifications/read') return await mutation(a, await services.markNotificationsRead(a));
       if (path === '/api/notifications/test-reminder') return await mutation(a, await services.sendTestReminder(a));
       if (path === '/api/admin/reset') {
@@ -350,12 +353,18 @@ export async function startDemoServer() {
     }
     if (method === 'DELETE') {
       if (path === '/api/auth/biometric') return await mutation(a, await services.removeBiometric(a));
+      if (m(/^\/api\/job-roles\/([^/]+)$/)) {
+        parse(emptySchema, body ?? {});
+        return await mutation(a, await services.removeJobRole(a, id(/^\/api\/job-roles\/([^/]+)$/)));
+      }
       if (m(/^\/api\/safety-roles\/([^/]+)$/)) {
         parse(emptySchema, body ?? {});
         return await mutation(a, await services.removeSafetyRole(a, id(/^\/api\/safety-roles\/([^/]+)$/)));
       }
       if (m(/^\/api\/users\/([^/]+)$/)) return await mutation(a, await services.deleteUser(a, id(/^\/api\/users\/([^/]+)$/), parse(deleteUserSchema, body ?? {})));
     }
+    if (method === 'PATCH' && m(/^\/api\/job-roles\/([^/]+)$/))
+      return await mutation(a, await services.setJobRoleManager(a, id(/^\/api\/job-roles\/([^/]+)$/), parse(jobRoleManagerSchema, body)));
     if (method === 'PATCH' && m(/^\/api\/users\/([^/]+)$/))
       return await mutation(a, await services.updateUser(a, id(/^\/api\/users\/([^/]+)$/), parse(updateUserSchema, body)));
     throw new AppError(404, 'Endpoint non trovato');

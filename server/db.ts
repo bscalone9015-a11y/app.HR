@@ -27,6 +27,7 @@ import type {
 } from '../src/domain/types';
 import type { SeedData } from '../src/domain/seed';
 import { CERTIFICATIONS } from '../src/domain/constants';
+import { JOB_ROLE_CATALOG, type JobRole } from '../src/domain/hierarchy';
 import type { Role } from '../src/domain/permissions';
 
 // Caricato con require: Vite/Vitest riscrivono `node:sqlite` in `sqlite` e non lo risolvono
@@ -55,6 +56,7 @@ export interface AppData extends SeedData {
   overtimeDecisions: Record<string, OvertimeDecision>;
   scans: ScanEvent[];
   safetyRoles: string[];
+  jobRoles: JobRole[];
 }
 export const MIGRATIONS: string[] = [
   // v1 — schema iniziale
@@ -338,6 +340,33 @@ export const MIGRATIONS: string[] = [
   INSERT INTO safety_roles (name, sort_order) VALUES
     ('Antincendio', 1), ('Primo Soccorso', 2), ('Carrellista', 3), ('PES/PAV', 4), ('Lavori Quota', 5),
     ('Gruista', 6), ('Saldatore EN 9606', 7), ('Preposto', 8), ('RLS', 9);
+  `,
+  // v15 — catalogo delle mansioni con la gerarchia (chi gestisce i permessi di chi), gestito dall'HR
+  `
+  CREATE TABLE job_roles (
+    name       TEXT PRIMARY KEY,
+    manager    TEXT,
+    sort_order INTEGER NOT NULL DEFAULT 0
+  );
+  INSERT INTO job_roles (name, manager, sort_order) VALUES
+    ('Caporeparto Presse HF+Taglio', 'Responsabile Produzione', 1),
+    ('Caporeparto Laser Cut+Shot', 'Responsabile Produzione', 2),
+    ('Caporeparto Welding Machine', 'Responsabile Produzione', 3),
+    ('Caporeparto Qualità', 'Manager di Qualità', 4),
+    ('Responsabile Manutenzione', 'Manager di Plant', 5),
+    ('Responsabile Produzione', 'Manager di Plant', 6),
+    ('Programmatore Produzione', 'Responsabile Produzione', 7),
+    ('Manager di Qualità', 'Manager di Plant', 8),
+    ('Manager di Plant', NULL, 9),
+    ('Manager di Progetto', 'Manager di Plant', 10),
+    ('Manager di Logistica', 'Manager di Plant', 11),
+    ('Manutentore', 'Responsabile Manutenzione', 12),
+    ('Lavoratore addetto alle Presse HF+Taglio', 'Caporeparto Presse HF+Taglio', 13),
+    ('Lavoratore addetto Laser Cut+Shot', 'Caporeparto Laser Cut+Shot', 14),
+    ('Lavoratore addetto Welding Machine', 'Caporeparto Welding Machine', 15),
+    ('Impiegato Ufficio', 'Manager di Plant', 16),
+    ('Carrellista/magazziniere', 'Manager di Logistica', 17),
+    ('Carrellista di linea produttiva', 'Responsabile Produzione', 18);
   `,
 ];
 
@@ -693,6 +722,35 @@ export const PG_MIGRATIONS: string[] = [
     ON CONFLICT (name) DO NOTHING;
   ALTER TABLE safety_roles ENABLE ROW LEVEL SECURITY;
   `,
+  // v4 — catalogo delle mansioni con la gerarchia (chi gestisce i permessi di chi), gestito dall'HR
+  `
+  CREATE TABLE job_roles (
+    name       TEXT PRIMARY KEY,
+    manager    TEXT,
+    sort_order INTEGER NOT NULL DEFAULT 0
+  );
+  INSERT INTO job_roles (name, manager, sort_order) VALUES
+    ('Caporeparto Presse HF+Taglio', 'Responsabile Produzione', 1),
+    ('Caporeparto Laser Cut+Shot', 'Responsabile Produzione', 2),
+    ('Caporeparto Welding Machine', 'Responsabile Produzione', 3),
+    ('Caporeparto Qualità', 'Manager di Qualità', 4),
+    ('Responsabile Manutenzione', 'Manager di Plant', 5),
+    ('Responsabile Produzione', 'Manager di Plant', 6),
+    ('Programmatore Produzione', 'Responsabile Produzione', 7),
+    ('Manager di Qualità', 'Manager di Plant', 8),
+    ('Manager di Plant', NULL, 9),
+    ('Manager di Progetto', 'Manager di Plant', 10),
+    ('Manager di Logistica', 'Manager di Plant', 11),
+    ('Manutentore', 'Responsabile Manutenzione', 12),
+    ('Lavoratore addetto alle Presse HF+Taglio', 'Caporeparto Presse HF+Taglio', 13),
+    ('Lavoratore addetto Laser Cut+Shot', 'Caporeparto Laser Cut+Shot', 14),
+    ('Lavoratore addetto Welding Machine', 'Caporeparto Welding Machine', 15),
+    ('Impiegato Ufficio', 'Manager di Plant', 16),
+    ('Carrellista/magazziniere', 'Manager di Logistica', 17),
+    ('Carrellista di linea produttiva', 'Responsabile Produzione', 18)
+    ON CONFLICT (name) DO NOTHING;
+  ALTER TABLE job_roles ENABLE ROW LEVEL SECURITY;
+  `,
 ];
 
 export interface BiometricCredential {
@@ -1023,7 +1081,7 @@ export const repo = {
   wipe: (db: Db) =>
     db.exec(`DELETE FROM notifications; DELETE FROM biometric_credentials; DELETE FROM sessions; DELETE FROM users; DELETE FROM scans; DELETE FROM overtime_decisions; DELETE FROM shifts;
              DELETE FROM attendance; DELETE FROM justifications; DELETE FROM leave_requests; DELETE FROM employees;
-             DELETE FROM departments; DELETE FROM simulated_attendance; DELETE FROM safety_roles;`),
+             DELETE FROM departments; DELETE FROM simulated_attendance; DELETE FROM safety_roles; DELETE FROM job_roles;`),
 
   simulatedKeys: async (db: Db) => new Set((await db.all<{ key: string }>('SELECT key FROM simulated_attendance')).map((r) => r.key)),
   addSimulatedKey: (db: Db, key: string) => db.run('INSERT INTO simulated_attendance (key) VALUES (?) ON CONFLICT DO NOTHING', key),
@@ -1072,6 +1130,22 @@ export const repo = {
   addSafetyRole: (db: Db, name: string) =>
     db.run('INSERT INTO safety_roles (name, sort_order) VALUES (?, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM safety_roles))', name),
   deleteSafetyRole: (db: Db, name: string) => db.run('DELETE FROM safety_roles WHERE name = ?', name),
+
+  // -------------------------------------------------------------------------
+  // Mansioni e gerarchia (chi gestisce i permessi di chi)
+  // -------------------------------------------------------------------------
+  jobRoles: async (db: Db): Promise<JobRole[]> =>
+    (await db.all<{ name: string; manager: string | null }>('SELECT name, manager FROM job_roles ORDER BY sort_order, name')).map((r) =>
+      r.manager ? { name: String(r.name), manager: String(r.manager) } : { name: String(r.name) },
+    ),
+  addJobRole: (db: Db, name: string, manager?: string) =>
+    db.run('INSERT INTO job_roles (name, manager, sort_order) VALUES (?, ?, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM job_roles))', name, manager ?? null),
+  setJobRoleManager: (db: Db, name: string, manager?: string) => db.run('UPDATE job_roles SET manager = ? WHERE name = ?', manager ?? null, name),
+  /** Le mansioni che dipendevano da quella eliminata passano al suo responsabile */
+  deleteJobRole: async (db: Db, name: string, manager?: string) => {
+    await db.run('UPDATE job_roles SET manager = ? WHERE manager = ?', manager ?? null, name);
+    await db.run('DELETE FROM job_roles WHERE name = ?', name);
+  },
 
   insertSession: (db: Db, tokenHash: string, userId: string, createdAt: string, expiresAt: string) =>
     db.run('INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)', tokenHash, userId, createdAt, expiresAt),
@@ -1142,7 +1216,7 @@ function toUser(r: Row): UserRecord {
 
 /** Snapshot completo dello stato (dataset di un singolo stabilimento: poche centinaia di righe) */
 export async function loadState(db: Db): Promise<AppData> {
-  const [departments, employees, requests, justifications, attendance, shifts, overtimeDecisions, scans, safetyRoles] = await Promise.all([
+  const [departments, employees, requests, justifications, attendance, shifts, overtimeDecisions, scans, safetyRoles, jobRoles] = await Promise.all([
     repo.departments(db),
     repo.employees(db),
     repo.requests(db),
@@ -1152,8 +1226,9 @@ export async function loadState(db: Db): Promise<AppData> {
     repo.overtimeDecisions(db),
     repo.scans(db),
     repo.safetyRoles(db),
+    repo.jobRoles(db),
   ]);
-  return { departments, employees, requests, justifications, attendance, shifts, overtimeDecisions, scans, safetyRoles };
+  return { departments, employees, requests, justifications, attendance, shifts, overtimeDecisions, scans, safetyRoles, jobRoles };
 }
 
 /** Popola il database con i dati demo (sostituendo quelli esistenti, account compresi) */
@@ -1162,6 +1237,7 @@ export async function seedDatabase(db: Db, seed: SeedData): Promise<void> {
     await repo.wipe(db);
     for (const [i, d] of seed.departments.entries()) await repo.insertDepartment(db, d, i);
     for (const name of CERTIFICATIONS) await repo.addSafetyRole(db, name);
+    for (const r of JOB_ROLE_CATALOG) await repo.addJobRole(db, r.name, r.manager);
     for (const [i, e] of seed.employees.entries()) await repo.upsertEmployee(db, e, i);
     for (const [employeeId, plan] of Object.entries(seed.shifts))
       for (const [day, code] of Object.entries(plan)) if (code) await repo.setShift(db, employeeId, day as WeekDay, code);

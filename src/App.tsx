@@ -11,6 +11,8 @@ import { ManagerView } from './features/manager/ManagerView';
 import { biometricName } from './lib/biometric';
 import { usePage } from './lib/usePage';
 import { OnboardingWizard } from './features/onboarding/OnboardingWizard';
+import { BottomDock, type DockItem } from './components/BottomDock';
+import { managedEmployees } from './domain/hierarchy';
 import { useApp } from './store/appStore';
 
 type View = 'manage' | 'employee';
@@ -65,6 +67,9 @@ function Workspace() {
   const [pwdOpen, setPwdOpen] = useState(false);
   const [bioOpen, setBioOpen] = useState(false);
   const [page, go] = usePage();
+  const jobRoles = useApp((s) => s.jobRoles);
+  const requests = useApp((s) => s.requests);
+  const justifications = useApp((s) => s.justifications);
 
   useEffect(() => connect(), [connect, user?.id]);
 
@@ -92,6 +97,43 @@ function Workspace() {
 
   // primo accesso: questionario iniziale prima di entrare nell'app
   if (!user.onboarded) return <OnboardingWizard user={user} />;
+
+  // barra in basso: le pagine più usate per ruolo, con il QR lavoratore al centro
+  const teamIds = new Set(managedEmployees(jobRoles, employees, user.employeeId).map((e) => e.id));
+  const teamPending = requests.filter((r) => teamIds.has(r.employeeId) && r.status === 'In attesa').length
+    + justifications.filter((j) => teamIds.has(j.employeeId) && j.status === 'In attesa').length;
+  const leadPending = requests.filter((r) => r.status === 'In attesa' && r.department === user.department).length
+    + justifications.filter((j) => j.status === 'In attesa' && j.department === user.department).length;
+  const hrManage = isHr && view === 'manage';
+  const dockItems: DockItem[] = isHr
+    ? hrManage
+      ? [
+          { id: null, label: 'Home', icon: 'home' },
+          { id: 'approvals', label: 'Permessi', icon: 'check' },
+          { id: 'users', label: 'Utenti', icon: 'key' },
+          { id: 'assignments', label: 'Mansioni', icon: 'badge' },
+        ]
+      : [
+          { id: null, label: 'Home', icon: 'home' },
+          { id: 'me-ferie', label: 'Ferie', icon: 'calendar' },
+          { id: 'me-turni', label: 'Turni', icon: 'clock' },
+          { id: 'me-profilo', label: 'Profilo', icon: 'user' },
+        ]
+    : isEmployee
+      ? [
+          { id: null, label: 'Home', icon: 'home' },
+          { id: 'me-ferie', label: 'Ferie', icon: 'calendar' },
+          teamIds.size ? { id: 'me-squadra', label: 'Squadra', icon: 'users', badge: teamPending } : { id: 'me-turni', label: 'Turni', icon: 'clock' },
+          { id: 'me-profilo', label: 'Profilo', icon: 'user' },
+        ]
+      : [
+          { id: null, label: 'Home', icon: 'home' },
+          { id: 'approvals', label: 'Permessi', icon: 'check', badge: leadPending },
+          { id: 'me-ferie', label: 'Ferie', icon: 'calendar' },
+          { id: 'me-profilo', label: 'Profilo', icon: 'user' },
+        ];
+  // HR in gestione non ha un badge personale: il QR apre la postazione di lettura delle timbrature
+  const dockCenter = hrManage ? { id: 'scans', label: 'Timbrature QR' } : { id: 'me-badge', label: 'QR lavoratore: badge per le timbrature' };
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 dark:text-slate-100">
@@ -135,7 +177,7 @@ function Workspace() {
           </div>
         </div>
       </header>
-      <main className="mx-auto max-w-7xl px-4 py-5">
+      <main className="mx-auto max-w-7xl px-4 pb-28 pt-5">
         <BiometricOffer />
         {showEmployee ? (
           <EmployeeView employeeId={employeeId} canSimulateScans={can(user, 'scans.manage')} page={page} onOpen={go} />
@@ -149,6 +191,7 @@ function Workspace() {
           </div>
         )}
       </main>
+      <BottomDock items={dockItems} center={dockCenter} page={page} onOpen={go} />
       <ChangePasswordModal open={pwdOpen} onClose={() => setPwdOpen(false)} />
       <BiometricSettings open={bioOpen} onClose={() => setBioOpen(false)} />
     </div>

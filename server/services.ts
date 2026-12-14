@@ -30,6 +30,8 @@ import type {
   DeleteUserInput,
   DepartmentRolesInput,
   EmployeeInput,
+  JobRoleInput,
+  JobRoleManagerInput,
   JustificationInput,
   LeaveDecisionInput,
   LeaveInput,
@@ -45,6 +47,7 @@ import type {
 import type { AttendanceRecord, DepartmentId, Employee, Justification, LeaveRequest, NotificationKind, OvertimeDecision, ScanEvent, WeekPlan } from '../src/domain/types';
 import { formatDate, nowHHMM, rangesOverlap, toISODate, uid, weekDayOf } from '../src/lib/dates';
 import { joinName } from '../src/domain/contacts';
+import { createsCycle, roleManages } from '../src/domain/hierarchy';
 import { hashPassword, toSessionUser, verifyPassword } from './auth';
 import { linkLeadEmployee, nextEmployeeCodeIn, PAYROLL_DEFAULTS } from './leads';
 import { BiometricError, ChallengeStore, toB64url, verifyAssertion, verifyRegistration } from './biometric';
@@ -141,6 +144,18 @@ export function createServices(db: Db, clock: Clock) {
   };
   const requireDepartment = (actor: SessionUser, dept: DepartmentId) => {
     if (!canAccessDepartment(actor, dept)) throw forbidden('Il reparto non rientra nel tuo perimetro.');
+  };
+
+  /**
+   * Chi decide permessi e giustificative: l'HR, il capo del reparto (secondo il suo profilo) e chi ha una
+   * mansione più in alto nella gerarchia (es. il Responsabile Manutenzione per i manutentori).
+   */
+  const requireDecider = async (actor: SessionUser, cap: Capability, employeeId: string, department: DepartmentId) => {
+    if (can(actor, cap) && canAccessDepartment(actor, department)) return;
+    const manager = actor.employeeId ? await repo.employee(db, actor.employeeId) : undefined;
+    const target = await repo.employee(db, employeeId);
+    if (manager && target && roleManages(await repo.jobRoles(db), manager.role, target.role)) return;
+    throw forbidden('Il lavoratore non rientra nel tuo perimetro: lo gestisce il suo responsabile o l’ufficio HR.');
   };
 
   /**
@@ -300,10 +315,9 @@ export function createServices(db: Db, clock: Clock) {
 
     async decideLeave(actor: SessionUser, id: string, input: LeaveDecisionInput): Promise<ServiceResult<LeaveRequest>> {
       return await transaction(db, async () => {
-        requireCap(actor, 'leave.decide');
         const req = await repo.request(db, id);
         if (!req) throw notFound('Richiesta');
-        requireDepartment(actor, req.department);
+        await requireDecider(actor, 'leave.decide', req.employeeId, req.department);
         requireNotSelf(actor, req.employeeId);
         if (req.status !== 'In attesa') throw new AppError(409, 'Richiesta già decisa', `Stato attuale: ${req.status}.`);
         const now = nowIso();
@@ -375,10 +389,9 @@ export function createServices(db: Db, clock: Clock) {
 
     async decideJustification(actor: SessionUser, id: string, decision: 'Approvato' | 'Rifiutato'): Promise<ServiceResult<Justification>> {
       return await transaction(db, async () => {
-        requireCap(actor, 'justification.decide');
         const j = await repo.justification(db, id);
         if (!j) throw notFound('Giustificativa');
-        requireDepartment(actor, j.department);
+        await requireDecider(actor, 'justification.decide', j.employeeId, j.department);
         requireNotSelf(actor, j.employeeId);
         if (j.status !== 'In attesa') throw new AppError(409, 'Giustificativa già decisa', `Stato attuale: ${j.status}.`);
         const now = nowIso();
@@ -823,6 +836,47 @@ export function createServices(db: Db, clock: Clock) {
         await repo.deleteSafetyRole(db, name);
         await repo.audit(db, 'safety_role.deleted', { name, employees: n }, nowIso(), actor.id);
         return { notice: { kind: 'success', title: 'Ruolo eliminato', message: n ? `${name}: tolto anche a ${n} lavoratori.` : name } };
+      });
+    },
+
+    /** HR: nuova mansione nel catalogo, con la mansione che la gestisce */
+    async addJobRole(actor: SessionUser, input: JobRoleInput): Promise<ServiceResult> {
+      return await transaction(db, async () => {
+        requireCap(actor, 'assignments.manage');
+        const roles = await repo.jobRoles(db);
+        if (roles.some((r) => r.name.toLowerCase() === input.name.toLowerCase())) throw new AppError(409, 'Mansione già presente', input.name);
+        if (input.manager && !roles.some((r) => r.name === input.manager)) throw notFound('Mansione responsabile');
+        await repo.addJobRole(db, input.name, input.manager);
+        await repo.audit(db, 'job_role.created', { ...input }, nowIso(), actor.id);
+        return { notice: { kind: 'success', title: 'Mansione aggiunta', message: input.manager ? `${input.name}, gestita da ${input.manager}.` : `${input.name}, gestita dall'HR.` } };
+      });
+    },
+
+    /** HR: cambia chi gestisce la mansione (senza giri: A non può gestire chi gestisce A) */
+    async setJobRoleManager(actor: SessionUser, name: string, input: JobRoleManagerInput): Promise<ServiceResult> {
+      return await transaction(db, async () => {
+        requireCap(actor, 'assignments.manage');
+        const roles = await repo.jobRoles(db);
+        if (!roles.some((r) => r.name === name)) throw notFound('Mansione');
+        const manager = input.manager ?? undefined;
+        if (manager && !roles.some((r) => r.name === manager)) throw notFound('Mansione responsabile');
+        if (manager && createsCycle(roles, name, manager))
+          throw new AppError(409, 'Gerarchia non valida', `${manager} dipende già da ${name}: scegli un responsabile più in alto.`);
+        await repo.setJobRoleManager(db, name, manager);
+        await repo.audit(db, 'job_role.manager', { name, manager: manager ?? null }, nowIso(), actor.id);
+        return { notice: { kind: 'success', title: 'Gerarchia aggiornata', message: manager ? `${name} → gestita da ${manager}.` : `${name} → gestita dall'HR.` } };
+      });
+    },
+
+    /** HR: elimina una mansione dal catalogo (chi ne dipendeva passa al suo responsabile; i lavoratori la mantengono) */
+    async removeJobRole(actor: SessionUser, name: string): Promise<ServiceResult> {
+      return await transaction(db, async () => {
+        requireCap(actor, 'assignments.manage');
+        const role = (await repo.jobRoles(db)).find((r) => r.name === name);
+        if (!role) throw notFound('Mansione');
+        await repo.deleteJobRole(db, name, role.manager);
+        await repo.audit(db, 'job_role.deleted', { name }, nowIso(), actor.id);
+        return { notice: { kind: 'success', title: 'Mansione eliminata', message: name } };
       });
     },
 

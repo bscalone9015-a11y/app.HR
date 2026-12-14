@@ -10,6 +10,8 @@ import type {
   CreateUserInput,
   DecisionInput,
   DepartmentRolesInput,
+  JobRoleInput,
+  JobRoleManagerInput,
   LoginInput,
   RegisterInput,
   RegisterResponse,
@@ -89,6 +91,9 @@ export const api = {
   // mansioni e ruoli di sicurezza (HR)
   addSafetyRole: (b: SafetyRoleInput): Mut => request('POST', '/safety-roles', b),
   removeSafetyRole: (name: string): Mut => request('DELETE', `/safety-roles/${enc(name)}`, {}),
+  addJobRole: (b: JobRoleInput): Mut => request('POST', '/job-roles', b),
+  setJobRoleManager: (name: string, b: JobRoleManagerInput): Mut => request('PATCH', `/job-roles/${enc(name)}`, b),
+  removeJobRole: (name: string): Mut => request('DELETE', `/job-roles/${enc(name)}`, {}),
   setDepartmentRoles: (id: DepartmentId, b: DepartmentRolesInput): Mut => request('PUT', `/departments/${enc(id)}/roles`, b),
   // Face ID / impronta digitale
   biometricDevices: () => request<BiometricDevice[]>('GET', '/auth/biometric'),

@@ -1,5 +1,6 @@
 // Contratto condiviso client ↔ server (solo tipi: nessun codice a runtime)
 import type { Role, SessionUser } from './permissions';
+import type { JobRole } from './hierarchy';
 import type { AbsenteeismSnapshot } from './rules';
 import type {
   AnomalyKind,
@@ -49,6 +50,8 @@ export interface Snapshot {
   scans: ScanEvent[];
   /** Catalogo dei ruoli di sicurezza (antincendio, primo soccorso, carrellista…), gestito dall'HR */
   safetyRoles: string[];
+  /** Mansioni con la gerarchia: chi gestisce i permessi di chi (gestita dall'HR) */
+  jobRoles: JobRole[];
   /** Notifiche del lavoratore collegato all'account (vuoto per chi non è un lavoratore) */
   notifications: AppNotification[];
 }
@@ -254,6 +257,17 @@ export interface RegisterResponse extends MeResponse {
 /** HR: nuovo ruolo di sicurezza nel catalogo (es. "Addetto evacuazione") */
 export interface SafetyRoleInput {
   name: string;
+}
+
+/** HR: nuova mansione nel catalogo, con la mansione che la gestisce */
+export interface JobRoleInput {
+  name: string;
+  manager?: string;
+}
+
+/** HR: chi gestisce la mansione (null = solo l'HR) */
+export interface JobRoleManagerInput {
+  manager: string | null;
 }
 
 /** HR: mansioni previste nel reparto (es. "Capo reparto presse HF+taglio") */

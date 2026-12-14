@@ -9,6 +9,7 @@ import type { Request, Response } from 'express';
 import type { Snapshot } from '../src/domain/api';
 import { canAccessDepartment, isDeptLead, type SessionUser } from '../src/domain/permissions';
 import { departmentAbsenteeism, departmentCalendar } from '../src/domain/rules';
+import { managedEmployees } from '../src/domain/hierarchy';
 import { addDays, addMonths } from '../src/lib/dates';
 import type { AppNotification, DepartmentId, Employee } from '../src/domain/types';
 import { repo, type AppData, type Db, type UserRecord } from './db';
@@ -225,6 +226,8 @@ export async function createInitialAdmin(db: Db, username: string, password: str
 /**
  * Riduce lo snapshot a ciò che l'utente può vedere:
  * HR tutto · Caporeparto solo il proprio reparto · Dipendente solo i propri dati.
+ * In più ognuno vede i lavoratori che gestisce secondo la gerarchia delle mansioni (es. il Responsabile
+ * Manutenzione vede i manutentori, con le loro richieste, per approvarle).
  * Le statistiche di assenteismo sono calcolate sui dati completi (senza esporre i singoli).
  */
 export function scopeSnapshot(data: AppData, version: number, user: SessionUser, today: string, notifications: AppNotification[] = []): Snapshot {
@@ -240,8 +243,9 @@ export function scopeSnapshot(data: AppData, version: number, user: SessionUser,
 
   if (user.role === 'HR') return { version, ...data, notifications, stats: { absenteeism, calendar } };
 
+  const team = new Set(managedEmployees(data.jobRoles, data.employees, user.employeeId).map((e) => e.id));
   const visible = (e: Employee) =>
-    user.role === 'DIPENDENTE' ? e.id === user.employeeId : canAccessDepartment(user, e.department);
+    team.has(e.id) || (user.role === 'DIPENDENTE' ? e.id === user.employeeId : canAccessDepartment(user, e.department));
   const employees = data.employees.filter(visible);
   const ids = new Set(employees.map((e) => e.id));
   const deptIds = new Set(employees.map((e) => e.department));
@@ -261,6 +265,7 @@ export function scopeSnapshot(data: AppData, version: number, user: SessionUser,
     overtimeDecisions: pick(data.overtimeDecisions, byEmployeeKey),
     scans: data.scans.filter((s) => ids.has(s.employeeId)),
     safetyRoles: data.safetyRoles,
+    jobRoles: data.jobRoles,
     notifications,
     stats: {
       absenteeism: Object.fromEntries(Object.entries(absenteeism).filter(([d]) => deptIds.has(d as DepartmentId))) as Snapshot['stats']['absenteeism'],

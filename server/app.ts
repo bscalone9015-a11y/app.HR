@@ -54,6 +54,8 @@ import {
   registerSchema,
   safetyRoleSchema,
   departmentRolesSchema,
+  jobRoleSchema,
+  jobRoleManagerSchema,
 } from './schemas';
 import { AppError, createServices, type Clock, type ServiceResult } from './services';
 import { simulateShifts } from './simulator';
@@ -387,6 +389,9 @@ export async function createApp({ db, clock = () => new Date(), demo = false, st
   app.post('/api/users', mutation(createUserSchema, (b, a) => services.createUser(a, b), 201));
   app.post('/api/safety-roles', mutation(safetyRoleSchema, (b, a) => services.addSafetyRole(a, b), 201));
   app.delete('/api/safety-roles/:name', mutation(emptySchema, (_b, a, req) => services.removeSafetyRole(a, param(req, 'name'))));
+  app.post('/api/job-roles', mutation(jobRoleSchema, (b, a) => services.addJobRole(a, b), 201));
+  app.patch('/api/job-roles/:name', mutation(jobRoleManagerSchema, (b, a, req) => services.setJobRoleManager(a, param(req, 'name'), b)));
+  app.delete('/api/job-roles/:name', mutation(emptySchema, (_b, a, req) => services.removeJobRole(a, param(req, 'name'))));
   app.put('/api/departments/:id/roles', mutation(departmentRolesSchema, (b, a, req) => services.setDepartmentRoles(a, param(req, 'id'), b)));
   app.patch('/api/users/:id', mutation(updateUserSchema, (b, a, req) => services.updateUser(a, param(req, 'id'), b)));
   app.delete('/api/users/:id', mutation(deleteUserSchema, (b, a, req) => services.deleteUser(a, param(req, 'id'), b)));

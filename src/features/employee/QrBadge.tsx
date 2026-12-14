@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { QR_REFRESH_SECONDS } from '../../domain/constants';
 import type { Department, Employee, ScanTarget } from '../../domain/types';
-import { native } from '../../lib/native';
 import { useApp } from '../../store/appStore';
 import { Badge, Button, Card, cx, inputCls } from '../../components/ui/primitives';
 import { formatDateTime, todayISO } from '../../lib/dates';
@@ -35,11 +34,8 @@ export function QrBadge({ employee, department, canSimulate = false }: { employe
   useEffect(() => {
     if (employee.indirect) setTarget('TORNELLO');
   }, [employee.indirect]);
-  // nell'app: schermo alla massima luminosità mentre il badge è visibile (lettura più sicura al tornello)
-  useEffect(() => {
-    native.badgeBrightness(true);
-    return () => native.badgeBrightness(false);
-  }, []);
+  // la luminosità dello schermo non si tocca: resta quella scelta dall'utente su tutte le pagine
+  // (prima veniva alzata sul badge e riabbassata uscendo, con uno sbalzo a ogni cambio pagina)
 
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 1000);

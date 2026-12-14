@@ -957,6 +957,72 @@ describe('mansioni e ruoli di sicurezza (solo HR)', () => {
 });
 
 // ============================================================================
+describe('gerarchia delle mansioni', () => {
+  /** HR affida le mansioni: emp-89421 Responsabile Manutenzione, emp-89422 Manutentore, emp-89423 Manager di Plant */
+  const assign = async () => {
+    const hr = await as('hr.admin');
+    const s = await hr.state();
+    for (const [id, role] of [['emp-89421', 'Responsabile Manutenzione'], ['emp-89422', 'Manutentore'], ['emp-89423', 'Manager di Plant']] as const)
+      expect((await hr.call('PUT', `/employees/${id}`, { ...employee(s, id), role })).status).toBe(200);
+    return hr;
+  };
+
+  it("il catalogo contiene l'elenco delle mansioni con chi le gestisce", async () => {
+    const s = await (await as('emp-89421')).state();
+    expect(s.jobRoles).toHaveLength(18);
+    expect(s.jobRoles.find((r) => r.name === 'Manutentore')?.manager).toBe('Responsabile Manutenzione');
+    expect(s.jobRoles.find((r) => r.name === 'Responsabile Manutenzione')?.manager).toBe('Manager di Plant');
+    expect(s.jobRoles.find((r) => r.name === 'Manager di Plant')?.manager).toBeUndefined();
+  });
+
+  it('il responsabile decide i permessi di chi gestisce, e chi sta sopra di lui anche', async () => {
+    await assign();
+    const sub = await as('emp-89422');
+    const created = await sub.call<MutationResponse<{ id: string }>>('POST', '/leave-requests', leave('emp-89422'));
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    const reqId = created.body.result!.id;
+
+    // il responsabile vede il manutentore e la sua richiesta; non vede gli altri colleghi
+    const boss = await as('emp-89421');
+    const st = await boss.state();
+    expect(st.employees.map((e) => e.id).sort()).toEqual(['emp-89421', 'emp-89422']);
+    expect(st.requests.some((r) => r.id === reqId)).toBe(true);
+    // il manutentore non può decidere per il suo responsabile, né per sé
+    expect((await sub.call('POST', `/leave-requests/${reqId}/decision`, { decision: 'Approvato' })).status).toBe(403);
+    const ok = await boss.call('POST', `/leave-requests/${reqId}/decision`, { decision: 'Approvato' });
+    expect(ok.status, JSON.stringify(ok.body)).toBe(200);
+
+    // il Manager di Plant sta sopra a entrambi
+    const plant = await as('emp-89423');
+    expect((await plant.state()).employees.map((e) => e.id).sort()).toEqual(['emp-89421', 'emp-89422', 'emp-89423']);
+    const second = await sub.call<MutationResponse<{ id: string }>>('POST', '/leave-requests', leave('emp-89422', { startDate: addDays(TODAY, 13), endDate: addDays(TODAY, 13) }));
+    expect(second.status, JSON.stringify(second.body)).toBe(201);
+    expect((await plant.call('POST', `/leave-requests/${second.body.result!.id}/decision`, { decision: 'Rifiutato' })).status).toBe(200);
+  });
+
+  it("l'HR cambia la gerarchia, senza giri", async () => {
+    const hr = await assign();
+    const enc = encodeURIComponent;
+    // giro: il Manager di Plant non può dipendere dal Manutentore
+    expect((await hr.call('PATCH', `/job-roles/${enc('Manager di Plant')}`, { manager: 'Manutentore' })).status).toBe(409);
+    expect((await hr.call('PATCH', `/job-roles/${enc('Manutentore')}`, { manager: 'Inesistente' })).status).toBe(404);
+    // il manutentore passa sotto al Manager di Plant: il Responsabile Manutenzione non lo gestisce più
+    expect((await hr.call('PATCH', `/job-roles/${enc('Manutentore')}`, { manager: 'Manager di Plant' })).status).toBe(200);
+    expect((await (await as('emp-89421')).state()).employees.map((e) => e.id)).toEqual(['emp-89421']);
+    // nuova mansione e cancellazione: chi dipendeva passa al responsabile della mansione eliminata
+    expect((await hr.call('POST', '/job-roles', { name: 'Caporeparto Verniciatura', manager: 'Responsabile Produzione' })).status).toBe(201);
+    expect((await hr.call('POST', '/job-roles', { name: 'caporeparto verniciatura' })).status).toBe(409);
+    const del = await hr.call('DELETE', `/job-roles/${enc('Responsabile Produzione')}`, {});
+    expect(del.status).toBe(200);
+    expect(del.body.state.jobRoles.find((r) => r.name === 'Caporeparto Verniciatura')?.manager).toBe('Manager di Plant');
+    // solo l'HR
+    const emp = await as('emp-89421');
+    expect((await emp.call('POST', '/job-roles', { name: 'Capo di me stesso' })).status).toBe(403);
+    expect((await emp.call('PATCH', `/job-roles/${enc('Manutentore')}`, { manager: null })).status).toBe(403);
+  });
+});
+
+// ============================================================================
 describe('questionario iniziale', () => {
   // account di versioni precedenti, senza dati: il questionario serve solo a loro
   beforeEach(async () => {

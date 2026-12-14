@@ -88,6 +88,7 @@ const EMPTY: Snapshot = {
   overtimeDecisions: {},
   scans: [],
   safetyRoles: [],
+  jobRoles: [],
   notifications: [],
 };
 

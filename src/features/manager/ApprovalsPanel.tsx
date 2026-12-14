@@ -9,7 +9,12 @@ import { formatDate } from '../../lib/dates';
  * Permessi e giustificative del reparto. Senza canDecideLeave (capoturno) le richieste di permesso
  * sono in sola lettura: si giustificano solo ritardi e timbrature.
  */
-export function ApprovalsPanel({ deptId, canDecideLeave }: { deptId: DepartmentId; canDecideLeave: boolean }) {
+export function ApprovalsPanel({ deptId, canDecideLeave, employeeIds }: {
+  deptId?: DepartmentId;
+  canDecideLeave: boolean;
+  /** Squadra secondo la gerarchia delle mansioni (al posto del reparto) */
+  employeeIds?: string[];
+}) {
   const employees = useApp((s) => s.employees);
   const requests = useApp((s) => s.requests);
   const justifications = useApp((s) => s.justifications);
@@ -17,10 +22,12 @@ export function ApprovalsPanel({ deptId, canDecideLeave }: { deptId: DepartmentI
   const decideJustification = useApp((s) => s.decideJustification);
   const [showAll, setShowAll] = useState(false);
   const nameOf = (id: string) => employees.find((e) => e.id === id)?.name ?? id;
-  const deptReq = requests.filter((r) => r.department === deptId);
+  const team = employeeIds ? new Set(employeeIds) : undefined;
+  const inScope = (x: { department: DepartmentId; employeeId: string }) => (team ? team.has(x.employeeId) : x.department === deptId);
+  const deptReq = requests.filter(inScope);
   const pendingReq = deptReq.filter((r) => r.status === 'In attesa');
   const shownReq = showAll ? deptReq : pendingReq;
-  const deptJust = justifications.filter((j) => j.department === deptId);
+  const deptJust = justifications.filter(inScope);
   const pendingJust = deptJust.filter((j) => j.status === 'In attesa');
 
   return (
@@ -36,7 +43,7 @@ export function ApprovalsPanel({ deptId, canDecideLeave }: { deptId: DepartmentI
         }
       >
         {shownReq.length === 0 ? (
-          <EmptyState>Nessuna richiesta {showAll ? '' : 'in attesa '}per questo reparto.</EmptyState>
+          <EmptyState>Nessuna richiesta {showAll ? '' : 'in attesa '}{team ? 'dalla tua squadra' : 'per questo reparto'}.</EmptyState>
         ) : (
           <TableWrap>
             <thead><tr><th className={th}>Lavoratore</th><th className={th}>Causale</th><th className={th}>Periodo</th><th className={th}>Ore</th><th className={th}>Note</th><th className={th}>Stato</th><th className={th} /></tr></thead>

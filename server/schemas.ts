@@ -162,6 +162,8 @@ export const registerSchema = z.object({
 
 // ------------------------------------------------------------------ mansioni e ruoli (solo HR)
 export const safetyRoleSchema = z.object({ name: safetyRoleName });
+export const jobRoleSchema = z.object({ name: jobRole, manager: jobRole.optional() });
+export const jobRoleManagerSchema = z.object({ manager: jobRole.nullable() });
 export const departmentRolesSchema = z.object({
   roles: z.array(jobRole).max(40).transform((r) => [...new Set(r)]),
 });
