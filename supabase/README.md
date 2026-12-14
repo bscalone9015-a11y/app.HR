@@ -1,7 +1,7 @@
 # Cartella `supabase`
 
 Schema del database WorkShift Pro per Supabase, collegato al repository tramite l'integrazione GitHub
-(Project Settings → Integrations → GitHub: cartella `supabase`, branch di produzione `main`, *Deploy to production* attivo).
+(Project Settings → Integrations → GitHub: *Supabase directory* `.` (la cartella che contiene `supabase`, cioè la radice del repository), branch di produzione `main`, *Deploy to production* attivo).
 A ogni aggiornamento del `main` Supabase applica i file nuovi di `migrations/` e li registra in
 `supabase_migrations.schema_migrations`.
 
@@ -23,4 +23,4 @@ A ogni aggiornamento del `main` Supabase applica i file nuovi di `migrations/` e
 - Su GitHub, nel commit del `main`, il controllo **Supabase Preview** deve risultare completato.
 - Nel database, `select version, name from supabase_migrations.schema_migrations order by version;`
   (SQL Editor) deve elencare un file per ogni migrazione della cartella.
-- Se la tabella non esiste, l'integrazione non sta pubblicando: controlla *Deploy to production* e il branch di produzione.
+- Se la tabella non esiste, l'integrazione non sta pubblicando: controlla *Supabase directory* (`.`), *Deploy to production* e il branch di produzione; i log sono in Supabase → Branches → `main` → View logs.

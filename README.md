@@ -338,7 +338,7 @@ attiva senza policy: l'API pubblica di Supabase non vi accede, solo il server. L
 (uno per versione, generati da `PG_MIGRATIONS` con `npm run db:sql`; il test controlla che siano aggiornati).
 Si possono eseguire più volte, anche su un database già preparato dal server, e registrano la versione in
 `schema_migrations`: li usa l'integrazione GitHub di Supabase (Project Settings → Integrations → GitHub,
-cartella `supabase`) oppure si incollano nello SQL Editor.
+*Supabase directory* `.`, cioè la radice del repository che contiene `supabase`) oppure si incollano nello SQL Editor.
 
 **Registro giornaliero:** la vista `registro_giornaliero` (in Supabase: Table Editor → Views) mostra per ogni
 dipendente e ogni giorno, da 7 giorni fa a 60 giorni avanti, turno previsto e orario, richiesta (approvata o in attesa),
