@@ -31,7 +31,8 @@
     "eas-build-post-install": "node scripts/sync-demo.mjs",
     "typecheck": "tsc --noEmit",
     "doctor": "expo-doctor",
-    "eas-build-pre-install": "node scripts/check-server-url.mjs"
+    "eas-build-pre-install": "node scripts/check-server-url.mjs",
+    "icona": "node scripts/genera-icona.mjs"
   },
   "private": true
 }
