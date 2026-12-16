@@ -1,8 +1,9 @@
 // Server per il telefono: costruisce l'app web e avvia il server (API + pagine) raggiungibile dal Wi-Fi di casa,
 // collegato al database di .env (Supabase con DATABASE_URL, altrimenti il file SQLite locale).
 // Scrive anche mobile/.env con l'indirizzo del server, così l'app su Expo Go si collega da sola.
-//   npm run server:telefono             costruisce e avvia (porta 3001)
-//   npm run server:telefono -- --veloce  avvia senza ricostruire l'app web
+//   npm run server:telefono             versione ufficiale: database di .env, niente dati né account di prova
+//   npm run server:demo                 demo separata: file SQLite data/demo.db con dati e account di prova
+//   ... -- --veloce                     avvia senza ricostruire l'app web
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { networkInterfaces } from 'node:os';
@@ -11,6 +12,8 @@ import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('..', import.meta.url));
 const port = process.env.PORT || '3001';
 const veloce = process.argv.includes('--veloce');
+// la demo non tocca mai il database ufficiale (Supabase): usa un file SQLite tutto suo
+const demo = process.argv.includes('--demo');
 
 /** Indirizzo del PC nella rete di casa (192.168.x.x di preferenza) */
 function lanAddress() {
@@ -29,8 +32,8 @@ if (!ip) {
 const url = `http://${ip}:${port}`;
 
 const envFile = `${root}.env`;
-const hasDb = existsSync(envFile) && /^\s*DATABASE_URL\s*=\s*\S/m.test(readFileSync(envFile, 'utf8'));
-console.log(hasDb ? '• Database: Supabase (DATABASE_URL in .env)' : '• Database: file SQLite locale (nessun DATABASE_URL in .env)');
+const hasDb = !demo && existsSync(envFile) && /^\s*DATABASE_URL\s*=\s*\S/m.test(readFileSync(envFile, 'utf8'));
+console.log(demo ? '• DEMO: file SQLite data/demo.db con dati e account di prova (password demo1234)' : hasDb ? '• Versione ufficiale · database: Supabase (DATABASE_URL in .env)' : '• Versione ufficiale · database: file SQLite locale (nessun DATABASE_URL in .env)');
 
 // mobile/.env: EXPO_PUBLIC_SERVER_URL letto da Expo all'avvio di Metro
 const mobileEnv = `${root}mobile/.env`;
@@ -55,7 +58,12 @@ const server = spawn('npx', ['tsx', '--disable-warning=ExperimentalWarning', 'se
   cwd: root,
   stdio: 'inherit',
   shell: true,
-  env: { ...process.env, NODE_ENV: 'production', PORT: port },
+  env: {
+    ...process.env,
+    NODE_ENV: 'production',
+    PORT: port,
+    ...(demo ? { DEMO_MODE: 'true', DATABASE_URL: '', DATABASE_PATH: 'data/demo.db' } : { DEMO_MODE: 'false' }),
+  },
 });
 server.on('exit', (code) => process.exit(code ?? 0));
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => server.kill(sig));

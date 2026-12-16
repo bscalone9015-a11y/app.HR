@@ -1,6 +1,7 @@
 // Contratto condiviso client ↔ server (solo tipi: nessun codice a runtime)
 import type { Role, SessionUser } from './permissions';
 import type { JobRole } from './hierarchy';
+import type { Device, DeviceKind, TurnstileDirection } from './devices';
 import type { AbsenteeismSnapshot } from './rules';
 import type {
   AnomalyKind,
@@ -52,6 +53,8 @@ export interface Snapshot {
   safetyRoles: string[];
   /** Mansioni con la gerarchia: chi gestisce i permessi di chi (gestita dall'HR) */
   jobRoles: JobRole[];
+  /** Macchine con totem e tornelli delle timbrature (codificati dall'IT) */
+  devices: Device[];
   /** Notifiche del lavoratore collegato all'account (vuoto per chi non è un lavoratore) */
   notifications: AppNotification[];
 }
@@ -144,6 +147,8 @@ export interface AuthConfig {
   registration?: boolean;
   /** Reparti tra cui sceglie chi si registra */
   departments?: DepartmentId[];
+  /** Versione ufficiale appena installata: nessun account, va creato l'account IT */
+  setup?: boolean;
 }
 
 export interface MeResponse {
@@ -235,6 +240,37 @@ export interface BiometricDevice {
 /** Dati del listone scelti dal lavoratore: solo il reparto (mansione e ruoli li assegna l'HR) */
 export interface OnboardingProfile {
   department: DepartmentId;
+}
+
+// ------------------------------------------------------------------ configurazione iniziale e dispositivi (IT)
+/** Primo avvio della versione ufficiale: crea l'account IT, che poi crea gli account HR */
+export interface SetupInput {
+  firstName: string;
+  lastName: string;
+  phone: string;
+  email: string;
+  username: string;
+  password: string;
+}
+
+/** IT: nuova macchina (con il suo totem) o nuovo tornello */
+export interface DeviceInput {
+  kind: DeviceKind;
+  code: string;
+  name?: string;
+  department?: DepartmentId;
+  totem?: string;
+  direction?: TurnstileDirection;
+}
+
+/** IT: modifica di un dispositivo (il tipo non cambia) */
+export interface DeviceUpdateInput {
+  code?: string;
+  name?: string;
+  department?: DepartmentId;
+  totem?: string;
+  direction?: TurnstileDirection;
+  active?: boolean;
 }
 
 // ------------------------------------------------------------------ registrazione e incarichi

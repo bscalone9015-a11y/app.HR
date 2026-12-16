@@ -28,6 +28,10 @@ import type {
 import type { SeedData } from '../src/domain/seed';
 import { CERTIFICATIONS } from '../src/domain/constants';
 import { JOB_ROLE_CATALOG, type JobRole } from '../src/domain/hierarchy';
+import type { Device } from '../src/domain/devices';
+
+/** Reparto della versione ufficiale ancora senza caporeparto */
+export const LEAD_TO_APPOINT = 'Da nominare';
 import type { Role } from '../src/domain/permissions';
 
 // Caricato con require: Vite/Vitest riscrivono `node:sqlite` in `sqlite` e non lo risolvono
@@ -57,6 +61,7 @@ export interface AppData extends SeedData {
   scans: ScanEvent[];
   safetyRoles: string[];
   jobRoles: JobRole[];
+  devices: Device[];
 }
 export const MIGRATIONS: string[] = [
   // v1 — schema iniziale
@@ -398,6 +403,52 @@ export const MIGRATIONS: string[] = [
   INSERT OR IGNORE INTO biometric_credentials SELECT * FROM biometric_v16;
   DROP TABLE sessions_v16;
   DROP TABLE biometric_v16;
+  `,
+  // v17 — versione ufficiale: ruolo IT (configura l'impianto e crea i primi account HR) e dispositivi
+  // delle timbrature (macchine con il loro totem per reparto, tornelli di ingresso e uscita)
+  `
+  CREATE TABLE sessions_v17 AS SELECT * FROM sessions;
+  CREATE TABLE biometric_v17 AS SELECT * FROM biometric_credentials;
+  CREATE TABLE users_v17 (
+    id            TEXT PRIMARY KEY,
+    username      TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    display_name  TEXT NOT NULL,
+    password_hash TEXT NOT NULL,
+    role          TEXT NOT NULL CHECK (role IN ('DIPENDENTE','CAPOREPARTO','CAPOTURNO','HR','MANAGER','IT')),
+    employee_id   TEXT REFERENCES employees(id) ON DELETE SET NULL,
+    department    TEXT REFERENCES departments(id),
+    active        INTEGER NOT NULL DEFAULT 1,
+    created_at    TEXT NOT NULL,
+    phone         TEXT,
+    email         TEXT,
+    onboarded_at  TEXT,
+    CHECK (role <> 'DIPENDENTE' OR employee_id IS NOT NULL),
+    CHECK (role NOT IN ('CAPOREPARTO','CAPOTURNO') OR department IS NOT NULL)
+  );
+  INSERT INTO users_v17 (id, username, display_name, password_hash, role, employee_id, department, active, created_at, phone, email, onboarded_at)
+    SELECT id, username, display_name, password_hash, role, employee_id, department, active, created_at, phone, email, onboarded_at FROM users;
+  DROP TABLE users;
+  ALTER TABLE users_v17 RENAME TO users;
+  CREATE UNIQUE INDEX idx_users_employee ON users(employee_id) WHERE employee_id IS NOT NULL;
+  INSERT OR IGNORE INTO sessions SELECT * FROM sessions_v17;
+  INSERT OR IGNORE INTO biometric_credentials SELECT * FROM biometric_v17;
+  DROP TABLE sessions_v17;
+  DROP TABLE biometric_v17;
+  CREATE TABLE devices (
+    id         TEXT PRIMARY KEY,
+    kind       TEXT NOT NULL CHECK (kind IN ('MACCHINA','TORNELLO')),
+    code       TEXT NOT NULL,
+    name       TEXT NOT NULL DEFAULT '',
+    department TEXT REFERENCES departments(id) ON DELETE CASCADE,
+    totem      TEXT,
+    direction  TEXT CHECK (direction IN ('INGRESSO','USCITA','INGRESSO_USCITA')),
+    active     INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    CHECK (kind <> 'MACCHINA' OR (department IS NOT NULL AND totem IS NOT NULL)),
+    CHECK (kind <> 'TORNELLO' OR direction IS NOT NULL)
+  );
+  CREATE UNIQUE INDEX idx_devices_code ON devices (lower(code));
+  CREATE UNIQUE INDEX idx_devices_totem ON devices (lower(totem)) WHERE totem IS NOT NULL;
   `,
 ];
 
@@ -799,6 +850,39 @@ export const PG_MIGRATIONS: string[] = [
     END IF;
   END $$;
   `,
+  // v6 — versione ufficiale: ruolo IT e dispositivi delle timbrature (macchine con totem, tornelli).
+  // Si può eseguire più volte (server e integrazione GitHub di Supabase).
+  `
+  DO $$
+  DECLARE c record;
+  BEGIN
+    FOR c IN SELECT conname FROM pg_constraint
+      WHERE conrelid = 'users'::regclass AND contype = 'c'
+        AND pg_get_constraintdef(oid) LIKE '%''HR''%' AND conname <> 'users_role_check_v6'
+    LOOP
+      EXECUTE format('ALTER TABLE users DROP CONSTRAINT %I', c.conname);
+    END LOOP;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'users'::regclass AND conname = 'users_role_check_v6') THEN
+      ALTER TABLE users ADD CONSTRAINT users_role_check_v6 CHECK (role IN ('DIPENDENTE','CAPOREPARTO','CAPOTURNO','HR','MANAGER','IT'));
+    END IF;
+  END $$;
+  CREATE TABLE IF NOT EXISTS devices (
+    id         TEXT PRIMARY KEY,
+    kind       TEXT NOT NULL CHECK (kind IN ('MACCHINA','TORNELLO')),
+    code       TEXT NOT NULL,
+    name       TEXT NOT NULL DEFAULT '',
+    department TEXT REFERENCES departments(id) ON DELETE CASCADE,
+    totem      TEXT,
+    direction  TEXT CHECK (direction IN ('INGRESSO','USCITA','INGRESSO_USCITA')),
+    active     INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    CHECK (kind <> 'MACCHINA' OR (department IS NOT NULL AND totem IS NOT NULL)),
+    CHECK (kind <> 'TORNELLO' OR direction IS NOT NULL)
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_devices_code ON devices (lower(code));
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_devices_totem ON devices (lower(totem)) WHERE totem IS NOT NULL;
+  ALTER TABLE devices ENABLE ROW LEVEL SECURITY;
+  `,
 ];
 
 export interface BiometricCredential {
@@ -915,6 +999,18 @@ const json = <T>(v: unknown, fallback: T): T => {
 /** Ordine di inserimento: rowid in SQLite, colonna seq in PostgreSQL */
 const seq = (db: Db) => (db.dialect === 'postgres' ? 'seq' : 'rowid');
 const count = async (db: Db, sql: string) => Number((await db.get<{ n: unknown }>(sql))?.n ?? 0);
+
+const toDevice = (r: Row): Device => ({
+  id: String(r.id),
+  kind: String(r.kind) as Device['kind'],
+  code: String(r.code),
+  name: String(r.name ?? ''),
+  department: str(r.department) as Device['department'],
+  totem: str(r.totem),
+  direction: str(r.direction) as Device['direction'],
+  active: Number(r.active) === 1,
+  createdAt: String(r.created_at),
+});
 
 const toDepartment = (r: Row): Department => ({
   id: r.id as DepartmentId,
@@ -1126,8 +1222,38 @@ export const repo = {
 
   isEmpty: async (db: Db) => (await count(db, 'SELECT COUNT(*) AS n FROM departments')) === 0,
 
+  // -------------------------------------------------------------------------
+  // Dispositivi delle timbrature (codificati dall'IT)
+  // -------------------------------------------------------------------------
+  devices: async (db: Db) => (await db.all('SELECT * FROM devices ORDER BY kind, department, code')).map(toDevice),
+  device: (db: Db, id: string) => one(db.get('SELECT * FROM devices WHERE id = ?', id), toDevice),
+  insertDevice: (db: Db, d: Device) =>
+    db.run(
+      'INSERT INTO devices (id, kind, code, name, department, totem, direction, active, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      d.id, d.kind, d.code, d.name, d.department ?? null, d.totem ?? null, d.direction ?? null, d.active ? 1 : 0, d.createdAt,
+    ),
+  updateDevice: (db: Db, d: Device) =>
+    db.run(
+      'UPDATE devices SET code = ?, name = ?, department = ?, totem = ?, direction = ?, active = ? WHERE id = ?',
+      d.code, d.name, d.department ?? null, d.totem ?? null, d.direction ?? null, d.active ? 1 : 0, d.id,
+    ),
+  deleteDevice: (db: Db, id: string) => db.run('DELETE FROM devices WHERE id = ?', id),
+  /** Le postazioni del reparto sono le sue macchine attive codificate dall'IT */
+  setDepartmentStations: (db: Db, id: string, stations: string[]) => db.run('UPDATE departments SET stations = ? WHERE id = ?', JSON.stringify(stations), id),
+
+  /**
+   * Versione ufficiale vergine: cancella account, personale, richieste, presenze, turni, timbrature,
+   * notifiche, registro e dispositivi. Restano i reparti (senza postazioni né caporeparto) e i cataloghi
+   * di mansioni e ruoli di sicurezza.
+   */
+  resetToVirgin: (db: Db) =>
+    db.exec(`DELETE FROM notifications; DELETE FROM biometric_credentials; DELETE FROM sessions; DELETE FROM users; DELETE FROM scans;
+             DELETE FROM overtime_decisions; DELETE FROM shifts; DELETE FROM attendance; DELETE FROM justifications;
+             DELETE FROM leave_requests; DELETE FROM employees; DELETE FROM simulated_attendance; DELETE FROM audit_log; DELETE FROM devices;
+             UPDATE departments SET stations = '[]', lead = '${LEAD_TO_APPOINT}';`),
+
   wipe: (db: Db) =>
-    db.exec(`DELETE FROM notifications; DELETE FROM biometric_credentials; DELETE FROM sessions; DELETE FROM users; DELETE FROM scans; DELETE FROM overtime_decisions; DELETE FROM shifts;
+    db.exec(`DELETE FROM devices; DELETE FROM notifications; DELETE FROM biometric_credentials; DELETE FROM sessions; DELETE FROM users; DELETE FROM scans; DELETE FROM overtime_decisions; DELETE FROM shifts;
              DELETE FROM attendance; DELETE FROM justifications; DELETE FROM leave_requests; DELETE FROM employees;
              DELETE FROM departments; DELETE FROM simulated_attendance; DELETE FROM safety_roles; DELETE FROM job_roles;`),
 
@@ -1264,7 +1390,7 @@ function toUser(r: Row): UserRecord {
 
 /** Snapshot completo dello stato (dataset di un singolo stabilimento: poche centinaia di righe) */
 export async function loadState(db: Db): Promise<AppData> {
-  const [departments, employees, requests, justifications, attendance, shifts, overtimeDecisions, scans, safetyRoles, jobRoles] = await Promise.all([
+  const [departments, employees, requests, justifications, attendance, shifts, overtimeDecisions, scans, safetyRoles, jobRoles, devices] = await Promise.all([
     repo.departments(db),
     repo.employees(db),
     repo.requests(db),
@@ -1275,8 +1401,9 @@ export async function loadState(db: Db): Promise<AppData> {
     repo.scans(db),
     repo.safetyRoles(db),
     repo.jobRoles(db),
+    repo.devices(db),
   ]);
-  return { departments, employees, requests, justifications, attendance, shifts, overtimeDecisions, scans, safetyRoles, jobRoles };
+  return { departments, employees, requests, justifications, attendance, shifts, overtimeDecisions, scans, safetyRoles, jobRoles, devices };
 }
 
 /** Popola il database con i dati demo (sostituendo quelli esistenti, account compresi) */

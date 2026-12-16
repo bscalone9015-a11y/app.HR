@@ -21,7 +21,9 @@
     "rilascio": "node scripts/versioni.mjs rilascio",
     "versioni": "node scripts/versioni.mjs elenco",
     "ripristina": "node scripts/versioni.mjs ripristina",
-    "pubblica-tag": "node scripts/versioni.mjs pubblica-tag"
+    "pubblica-tag": "node scripts/versioni.mjs pubblica-tag",
+    "server:demo": "node scripts/server-telefono.mjs --demo",
+    "db:azzera": "tsx --disable-warning=ExperimentalWarning server/azzera.ts"
   },
   "dependencies": {
     "@noble/curves": "1.8.1",

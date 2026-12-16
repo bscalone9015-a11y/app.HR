@@ -2,6 +2,7 @@
 import { z } from 'zod';
 import { EMAIL_ERROR, EMAIL_RE, normalizePhone, PHONE_ERROR, PHONE_RE } from '../src/domain/contacts';
 import { needsDepartment, ROLES } from '../src/domain/permissions';
+import { DEVICE_CODE_PATTERN, DEVICE_KINDS, normalizeDeviceCode, TURNSTILE_DIRECTIONS } from '../src/domain/devices';
 import {
   DEPARTMENT_IDS,
   EMPLOYEE_STATUSES,
@@ -159,6 +160,35 @@ export const registerSchema = z.object({
   department: z.enum(DEPARTMENT_IDS, { errorMap: () => ({ message: 'Seleziona il reparto' }) }),
   password,
 });
+
+// ------------------------------------------------------------------ configurazione iniziale e dispositivi (IT)
+export const setupSchema = z.object({ firstName: personName('Nome'), lastName: personName('Cognome'), phone, email, username, password });
+const deviceCode = z
+  .string()
+  .transform(normalizeDeviceCode)
+  .refine((c) => DEVICE_CODE_PATTERN.test(c), 'Codice: 2–40 caratteri tra lettere, numeri, punto, trattino');
+const deviceName = z.string().trim().max(80);
+export const deviceSchema = z
+  .object({
+    kind: z.enum(DEVICE_KINDS),
+    code: deviceCode,
+    name: deviceName.optional(),
+    department: z.enum(DEPARTMENT_IDS).optional(),
+    totem: deviceCode.optional(),
+    direction: z.enum(TURNSTILE_DIRECTIONS).optional(),
+  })
+  .refine((d) => d.kind !== 'MACCHINA' || (!!d.department && !!d.totem), { message: 'La macchina vuole il reparto e il codice del suo totem', path: ['totem'] })
+  .refine((d) => d.kind !== 'TORNELLO' || !!d.direction, { message: 'Indica se il tornello è di ingresso, di uscita o entrambi', path: ['direction'] });
+export const deviceUpdateSchema = z
+  .object({
+    code: deviceCode.optional(),
+    name: deviceName.optional(),
+    department: z.enum(DEPARTMENT_IDS).optional(),
+    totem: deviceCode.optional(),
+    direction: z.enum(TURNSTILE_DIRECTIONS).optional(),
+    active: z.boolean().optional(),
+  })
+  .refine((u) => Object.values(u).some((v) => v !== undefined), { message: 'Nessuna modifica richiesta' });
 
 // ------------------------------------------------------------------ mansioni e ruoli (solo HR)
 export const safetyRoleSchema = z.object({ name: safetyRoleName });

@@ -4,7 +4,7 @@
 // ---------------------------------------------------------------------------
 import type { DepartmentId, Employee } from './types';
 
-export const ROLES = ['DIPENDENTE', 'CAPOTURNO', 'CAPOREPARTO', 'HR', 'MANAGER'] as const;
+export const ROLES = ['DIPENDENTE', 'CAPOTURNO', 'CAPOREPARTO', 'HR', 'MANAGER', 'IT'] as const;
 export type Role = (typeof ROLES)[number];
 
 export const ROLE_LABEL: Record<Role, string> = {
@@ -13,6 +13,7 @@ export const ROLE_LABEL: Record<Role, string> = {
   CAPOREPARTO: 'Caporeparto',
   HR: 'HR',
   MANAGER: 'Manager',
+  IT: 'IT',
 };
 
 export const CAPABILITIES = [
@@ -48,6 +49,8 @@ export const CAPABILITIES = [
   'assignments.manage',
   /** Ripristinare i dati demo */
   'demo.reset',
+  /** Codificare macchine, totem e tornelli delle timbrature */
+  'devices.manage',
 ] as const;
 export type Capability = (typeof CAPABILITIES)[number];
 
@@ -69,11 +72,17 @@ export const ROLE_CAPABILITIES: Record<Role, readonly Capability[]> = {
   // Capoturno: stesso reparto del caporeparto, ma permessi e congedi li decide solo il caporeparto.
   // Niente straordinari, analytics e listone: vede la squadra del suo turno. Giustifica ritardi e mancate timbrature.
   CAPOTURNO: LEAD_CAPS.filter((c) => !(['leave.decide', 'overtime.decide', 'analytics.view', 'roster.manage'] as Capability[]).includes(c)),
-  HR: CAPABILITIES,
+  // HR: tutto tranne la codifica dell'impianto (macchine, totem, tornelli), che è dell'IT
+  HR: CAPABILITIES.filter((c) => c !== 'devices.manage'),
   // Manager (Plant, Quality, Production, Logistics, Project): vedono tutto, in sola lettura.
   // Decidono soltanto per gli impiegati d'ufficio (vedi canActOnEmployee e managerActsOn).
   MANAGER: ['manager.view', 'absences.view', 'attendance.view', 'analytics.view', 'departments.all', 'payroll.view'],
+  // IT: configura l'impianto (macchine, totem, tornelli) e crea gli account HR e IT; non vede i dati del personale
+  IT: ['users.manage', 'devices.manage'],
 };
+
+/** Ruoli che l'utente può creare e gestire negli account (l'IT solo HR e IT) */
+export const manageableRoles = (role: Role): readonly Role[] => (role === 'IT' ? ['HR', 'IT'] : role === 'HR' ? ROLES : []);
 
 /** Reparto e mansione degli impiegati d'ufficio: gli unici su cui i manager possono intervenire */
 export const OFFICE_DEPARTMENT = 'OFFICE';

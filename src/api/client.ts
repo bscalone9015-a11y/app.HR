@@ -1,6 +1,9 @@
 // Client HTTP tipizzato verso le API del server WorkShift Pro
 import type {
   AuthConfig,
+  SetupInput,
+  DeviceInput,
+  DeviceUpdateInput,
   BiometricDevice,
   BiometricLoginInput,
   BiometricRegisterInput,
@@ -80,6 +83,7 @@ export const api = {
   me: () => request<MeResponse>('GET', '/auth/me', undefined, { silent401: true }),
   login: (b: LoginInput) => request<MeResponse>('POST', '/auth/login', b, { silent401: true }),
   register: (b: RegisterInput) => request<RegisterResponse>('POST', '/auth/register', b, { silent401: true }),
+  setup: (b: SetupInput) => request<RegisterResponse>('POST', '/auth/setup', b, { silent401: true }),
   logout: () => request<{ ok: true }>('POST', '/auth/logout', {}),
   changePassword: (b: ChangePasswordInput): Mut => request('POST', '/auth/password', b),
   completeOnboarding: (b: OnboardingInput): Mut => request('POST', '/onboarding', b),
@@ -92,6 +96,10 @@ export const api = {
   addSafetyRole: (b: SafetyRoleInput): Mut => request('POST', '/safety-roles', b),
   removeSafetyRole: (name: string): Mut => request('DELETE', `/safety-roles/${enc(name)}`, {}),
   addJobRole: (b: JobRoleInput): Mut => request('POST', '/job-roles', b),
+  // dispositivi delle timbrature (IT)
+  addDevice: (b: DeviceInput): Mut => request('POST', '/devices', b),
+  updateDevice: (id: string, b: DeviceUpdateInput): Mut => request('PATCH', `/devices/${enc(id)}`, b),
+  removeDevice: (id: string): Mut => request('DELETE', `/devices/${enc(id)}`, {}),
   setJobRoleManager: (name: string, b: JobRoleManagerInput): Mut => request('PATCH', `/job-roles/${enc(name)}`, b),
   removeJobRole: (name: string): Mut => request('DELETE', `/job-roles/${enc(name)}`, {}),
   setDepartmentRoles: (id: DepartmentId, b: DepartmentRolesInput): Mut => request('PUT', `/departments/${enc(id)}/roles`, b),

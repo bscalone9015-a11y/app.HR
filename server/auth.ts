@@ -169,6 +169,7 @@ export async function seedDemoUsers(db: Db, now: Date): Promise<DemoAccount[]> {
   };
   await add({ id: 'u-hr-admin', username: 'hr.admin', displayName: 'Ufficio HR', role: 'HR' }, 'Accesso completo');
   for (const m of MANAGER_ACCOUNTS) await add({ ...m, role: 'MANAGER' }, 'Sola lettura · impiegati d’ufficio');
+  await add({ ...IT_ACCOUNT, role: 'IT' }, 'Macchine, totem, tornelli · account HR');
   for (const d of await repo.departments(db)) {
     await add({ id: `u-capo-${DEPT_SLUG[d.id]}`, username: `capo.${DEPT_SLUG[d.id]}`, displayName: d.lead, role: 'CAPOREPARTO', department: d.id }, d.id);
     await add({ id: `u-capoturno-${DEPT_SLUG[d.id]}`, username: `capoturno.${DEPT_SLUG[d.id]}`, displayName: SHIFT_LEADS[d.id], role: 'CAPOTURNO', department: d.id }, d.id);
@@ -189,20 +190,42 @@ export const MANAGER_ACCOUNTS = [
   { id: 'u-manager-project', username: 'project.manager', displayName: 'Project Manager', phone: '+393490000105', email: 'project.manager@workshift.example' },
 ] as const;
 
+/** Account IT della demo: codifica macchine e tornelli e crea gli account HR */
+export const IT_ACCOUNT = { id: 'u-it-admin', username: 'it.admin', displayName: 'Ufficio IT', phone: '+393490000201', email: 'it.admin@workshift.example' } as const;
+
 /**
- * Solo demo: aggiunge gli account dei manager mancanti a un database già avviato (es. Supabase),
+ * Solo demo: aggiunge gli account dei manager e dell'IT mancanti a un database già avviato,
  * con la password demo condivisa. Restituisce quanti ne ha creati.
  */
 export async function ensureManagerAccounts(db: Db, now: Date): Promise<number> {
   let n = 0;
   let hash: string | undefined;
-  for (const m of MANAGER_ACCOUNTS) {
+  const wanted = [...MANAGER_ACCOUNTS.map((m) => ({ ...m, role: 'MANAGER' as const })), { ...IT_ACCOUNT, role: 'IT' as const }];
+  for (const m of wanted) {
     if (await repo.userByUsername(db, m.username)) continue;
     hash ??= hashPassword(DEMO_PASSWORD);
-    await repo.insertUser(db, { ...m, role: 'MANAGER', passwordHash: hash, active: true, createdAt: now.toISOString(), onboardedAt: now.toISOString() });
+    await repo.insertUser(db, { ...m, passwordHash: hash, active: true, createdAt: now.toISOString(), onboardedAt: now.toISOString() });
     n++;
   }
   return n;
+}
+
+/**
+ * Solo demo: se non c'è nessun dispositivo, codifica le postazioni dei reparti come macchine (ognuna
+ * con il suo totem) e due tornelli, così le pagine dell'IT mostrano un impianto di esempio.
+ */
+export async function ensureDemoDevices(db: Db, now: Date): Promise<number> {
+  if ((await repo.devices(db)).length) return 0;
+  const at = now.toISOString();
+  let n = 0;
+  for (const d of await repo.departments(db))
+    for (const code of d.stations) {
+      await repo.insertDevice(db, { id: `dev-${code.toLowerCase()}`, kind: 'MACCHINA', code, name: '', department: d.id, totem: `TOTEM-${code}`, active: true, createdAt: at });
+      n++;
+    }
+  await repo.insertDevice(db, { id: 'dev-tornello-ingresso', kind: 'TORNELLO', code: 'TORNELLO-INGRESSO', name: 'Ingresso principale', direction: 'INGRESSO', active: true, createdAt: at });
+  await repo.insertDevice(db, { id: 'dev-tornello-uscita', kind: 'TORNELLO', code: 'TORNELLO-USCITA', name: 'Uscita principale', direction: 'USCITA', active: true, createdAt: at });
+  return n + 2;
 }
 
 /**
@@ -232,7 +255,7 @@ export const demoAccountList = async (db: Db): Promise<DemoAccount[]> =>
       username: u.username,
       role: u.role,
       displayName: u.displayName,
-      detail: u.role === 'HR' ? 'Accesso completo' : isViewer(u.role) ? 'Sola lettura · impiegati d’ufficio' : isDeptLead(u.role) ? (u.department ?? '') : u.displayName,
+      detail: u.role === 'HR' ? 'Accesso completo' : u.role === 'IT' ? 'Macchine, totem, tornelli · account HR' : isViewer(u.role) ? 'Sola lettura · impiegati d’ufficio' : isDeptLead(u.role) ? (u.department ?? '') : u.displayName,
     }));
 
 /** Crea l'amministratore HR iniziale (installazioni reali, database vuoto) */
@@ -269,6 +292,24 @@ export function scopeSnapshot(data: AppData, version: number, user: SessionUser,
 
   // HR e manager vedono tutto (i manager in sola lettura: lo impongono i servizi)
   if (user.role === 'HR' || isViewer(user.role)) return { version, ...data, notifications, stats: { absenteeism, calendar } };
+  // IT: reparti, cataloghi e dispositivi per configurare l'impianto; nessun dato del personale
+  if (user.role === 'IT')
+    return {
+      version,
+      departments: data.departments,
+      employees: [],
+      requests: [],
+      justifications: [],
+      attendance: {},
+      shifts: {},
+      overtimeDecisions: {},
+      scans: [],
+      safetyRoles: data.safetyRoles,
+      jobRoles: data.jobRoles,
+      devices: data.devices,
+      notifications,
+      stats: { absenteeism, calendar },
+    };
 
   const team = new Set(managedEmployees(data.jobRoles, data.employees, user.employeeId).map((e) => e.id));
   const visible = (e: Employee) =>
@@ -293,6 +334,7 @@ export function scopeSnapshot(data: AppData, version: number, user: SessionUser,
     scans: data.scans.filter((s) => ids.has(s.employeeId)),
     safetyRoles: data.safetyRoles,
     jobRoles: data.jobRoles,
+    devices: data.devices,
     notifications,
     stats: {
       absenteeism: Object.fromEntries(Object.entries(absenteeism).filter(([d]) => deptIds.has(d as DepartmentId))) as Snapshot['stats']['absenteeism'],

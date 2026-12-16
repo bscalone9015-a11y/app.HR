@@ -21,6 +21,7 @@ import {
   seedDemoUsers,
   completeDemoAccounts,
   ensureManagerAccounts,
+  ensureDemoDevices,
   sessionUser,
   toSessionUser,
   verifyPassword,
@@ -51,6 +52,8 @@ import {
   emptySchema,
   jobRoleSchema,
   jobRoleManagerSchema,
+  deviceSchema,
+  deviceUpdateSchema,
 } from '../server/schemas';
 import { linkAllLeads } from '../server/leads';
 import { AppError, createServices, type ServiceResult } from '../server/services';
@@ -124,6 +127,7 @@ export async function startDemoServer() {
   if (await repo.userCount(db) === 0) await seedDemoUsers(db, now);
   // dati demo salvati prima dei manager: aggiunge i loro account
   await ensureManagerAccounts(db, now);
+  await ensureDemoDevices(db, now);
   // account demo salvati: il questionario non si ripropone (anche per i dati delle versioni precedenti)
   await transaction(db, async () => {
     await completeDemoAccounts(db, now);
@@ -327,6 +331,7 @@ export async function startDemoServer() {
       if (path === '/api/users') return await mutation(a, await services.createUser(a, parse(createUserSchema, body)), 201);
       if (path === '/api/safety-roles') return await mutation(a, await services.addSafetyRole(a, parse(safetyRoleSchema, body)), 201);
       if (path === '/api/job-roles') return await mutation(a, await services.addJobRole(a, parse(jobRoleSchema, body)), 201);
+      if (path === '/api/devices') return await mutation(a, await services.addDevice(a, parse(deviceSchema, body)), 201);
       if (path === '/api/notifications/read') return await mutation(a, await services.markNotificationsRead(a));
       if (path === '/api/notifications/test-reminder') return await mutation(a, await services.sendTestReminder(a));
       if (path === '/api/admin/reset') {
@@ -335,6 +340,7 @@ export async function startDemoServer() {
         const again = await transaction(db, async () => {
           await seedDatabase(db, buildSeed(toISODate(t)));
           await seedDemoUsers(db, t);
+          await ensureDemoDevices(db, t);
           const u = await repo.userByUsername(db, a.username);
           if (u) store.set(session, TOKEN_KEY, (await createSession(db, u.id, t)).token);
           return u;
@@ -356,6 +362,10 @@ export async function startDemoServer() {
     }
     if (method === 'DELETE') {
       if (path === '/api/auth/biometric') return await mutation(a, await services.removeBiometric(a));
+      if (m(/^\/api\/devices\/([^/]+)$/)) {
+        parse(emptySchema, body ?? {});
+        return await mutation(a, await services.removeDevice(a, id(/^\/api\/devices\/([^/]+)$/)));
+      }
       if (m(/^\/api\/job-roles\/([^/]+)$/)) {
         parse(emptySchema, body ?? {});
         return await mutation(a, await services.removeJobRole(a, id(/^\/api\/job-roles\/([^/]+)$/)));
@@ -366,6 +376,8 @@ export async function startDemoServer() {
       }
       if (m(/^\/api\/users\/([^/]+)$/)) return await mutation(a, await services.deleteUser(a, id(/^\/api\/users\/([^/]+)$/), parse(deleteUserSchema, body ?? {})));
     }
+    if (method === 'PATCH' && m(/^\/api\/devices\/([^/]+)$/))
+      return await mutation(a, await services.updateDevice(a, id(/^\/api\/devices\/([^/]+)$/), parse(deviceUpdateSchema, body)));
     if (method === 'PATCH' && m(/^\/api\/job-roles\/([^/]+)$/))
       return await mutation(a, await services.setJobRoleManager(a, id(/^\/api\/job-roles\/([^/]+)$/), parse(jobRoleManagerSchema, body)));
     if (method === 'PATCH' && m(/^\/api\/users\/([^/]+)$/))

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api, ApiError } from '../../api/client';
 import type { CreateUserInput, UserAccount } from '../../domain/api';
-import { isDeptLead, needsDepartment, ROLE_LABEL, ROLES, type Role } from '../../domain/permissions';
+import { isDeptLead, manageableRoles, needsDepartment, ROLE_LABEL, type Role } from '../../domain/permissions';
 import type { DepartmentId } from '../../domain/types';
 import { useApp } from '../../store/appStore';
 import { jobRoleOptions } from '../../domain/hierarchy';
@@ -11,7 +11,7 @@ import { formatDateTime } from '../../lib/dates';
 import { EMAIL_ERROR, isValidEmail, isValidPhone, joinName, PHONE_ERROR, PHONE_PREFIXES, splitName, splitPhone } from '../../domain/contacts';
 import { ChoiceAnswer, PhoneAnswer, QuestionFlow, Summary, TextAnswer, type Question } from '../../components/QuestionFlow';
 
-const ROLE_TONE = { DIPENDENTE: 'slate', CAPOTURNO: 'amber', CAPOREPARTO: 'blue', HR: 'violet', MANAGER: 'green' } as const;
+const ROLE_TONE = { DIPENDENTE: 'slate', CAPOTURNO: 'amber', CAPOREPARTO: 'blue', HR: 'violet', MANAGER: 'green', IT: 'red' } as const;
 
 /** HR: gestione account e accessi */
 export function UsersPanel() {
@@ -59,7 +59,7 @@ export function UsersPanel() {
       <div className="mb-3 flex flex-wrap gap-2">
         <select aria-label="Filtro ruolo" className={`${inputCls} w-auto`} value={filter} onChange={(e) => setFilter(e.target.value as Role | 'ALL')}>
           <option value="ALL">Tutti i ruoli</option>
-          {ROLES.map((r) => <option key={r} value={r}>{ROLE_LABEL[r]}</option>)}
+          {manageableRoles(me?.role ?? 'HR').map((r) => <option key={r} value={r}>{ROLE_LABEL[r]}</option>)}
         </select>
         <input aria-label="Cerca account" className={`${inputCls} sm:max-w-xs`} placeholder="Cerca utente, nome, reparto…" value={q} onChange={(e) => setQ(e.target.value)} />
       </div>
@@ -88,7 +88,7 @@ export function UsersPanel() {
                 </td>
                 <td className={td}><Badge tone={ROLE_TONE[u.role]}>{ROLE_LABEL[u.role]}</Badge></td>
                 <td className={`${td} text-xs`}>
-                  {u.role === 'HR' ? 'Tutti i reparti' : u.role === 'MANAGER' ? 'Tutti i reparti (sola lettura)' : isDeptLead(u.role) ? u.department : (() => {
+                  {u.role === 'IT' ? 'Impianto (macchine, tornelli)' : u.role === 'HR' ? 'Tutti i reparti' : u.role === 'MANAGER' ? 'Tutti i reparti (sola lettura)' : isDeptLead(u.role) ? u.department : (() => {
                     const e = employees.find((x) => x.id === u.employeeId);
                     return e ? <><span className="font-mono">{e.code}</span> · {e.department}</> : '—';
                   })()}
@@ -137,6 +137,7 @@ function CreateUserModal({ open, onClose, onCreated, candidates }: { open: boole
   const departments = useApp((s) => s.departments);
   const catalog = useApp((s) => s.jobRoles);
   const employees = useApp((s) => s.employees);
+  const allowed = manageableRoles(useApp((s) => s.user?.role) ?? 'HR');
   const [role, setRole] = useState<Role | undefined>();
   const [linked, setLinked] = useState<string | undefined>();
   const [firstName, setFirstName] = useState('');
@@ -191,12 +192,14 @@ function CreateUserModal({ open, onClose, onCreated, candidates }: { open: boole
       valid: !!role,
       error: 'Scegli il tipo di accesso.',
       render: (advance) => (
-        <ChoiceAnswer name="role" value={role} onPick={pickRole} advance={advance} choices={[
+        <ChoiceAnswer name="role" value={role} onPick={pickRole} advance={advance} choices={([
           { value: 'DIPENDENTE', label: 'Dipendente', detail: 'Area personale: calendario, richieste, QR, notifiche' },
           { value: 'CAPOREPARTO', label: 'Caporeparto', detail: 'Gestione di un reparto: approvazioni, listone, turni' },
           { value: 'CAPOTURNO', label: 'Capoturno', detail: 'Come il caporeparto, ma giustifica solo ritardi e straordinari: non decide i permessi' },
           { value: 'HR', label: 'HR', detail: 'Tutti i reparti, paghe e accessi' },
-        ]} />
+          { value: 'MANAGER', label: 'Manager', detail: 'Vede tutto in sola lettura; decide solo per gli impiegati d’ufficio' },
+          { value: 'IT', label: 'IT', detail: 'Macchine, totem e tornelli delle timbrature; account HR e IT' },
+        ] as const).filter((c) => allowed.includes(c.value))} />
       ),
     },
   ];
@@ -337,6 +340,7 @@ function EditUserModal({ user, isMe, onClose, onSaved }: { user: UserAccount | n
   const departments = useApp((s) => s.departments);
   const catalog = useApp((s) => s.jobRoles);
   const employees = useApp((s) => s.employees);
+  const allowed = manageableRoles(useApp((s) => s.user?.role) ?? 'HR');
   const employee = employees.find((e) => e.id === user?.employeeId);
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
@@ -411,7 +415,7 @@ function EditUserModal({ user, isMe, onClose, onSaved }: { user: UserAccount | n
         <Field label="Ruolo" hint={isMe ? 'Non puoi cambiare il tuo ruolo' : 'Il dipendente resta dipendente: per lui crea un nuovo accesso'}>
           {(id) => (
             <select id={id} name="edit-role" className={inputCls} value={role} disabled={isMe} onChange={(e) => setRole(e.target.value as Role)}>
-              {(['CAPOTURNO', 'CAPOREPARTO', 'HR'] as const).map((r) => <option key={r} value={r}>{ROLE_LABEL[r]}</option>)}
+              {(['CAPOTURNO', 'CAPOREPARTO', 'HR', 'MANAGER', 'IT'] as const).filter((r) => allowed.includes(r)).map((r) => <option key={r} value={r}>{ROLE_LABEL[r]}</option>)}
             </select>
           )}
         </Field>

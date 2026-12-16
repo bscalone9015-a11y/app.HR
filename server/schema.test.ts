@@ -6,9 +6,9 @@ import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import { PGlite } from '@electric-sql/pglite';
 import { describe, expect, it } from 'vitest';
-import { buildSeed } from '../src/domain/seed';
+import { buildSeed, SEED_DEPARTMENTS } from '../src/domain/seed';
 import { addDays } from '../src/lib/dates';
-import { MIGRATIONS, openDatabase, PG_MIGRATIONS, repo, seedDatabase, type Db, type UserRecord } from './db';
+import { MIGRATIONS, openDatabase, PG_MIGRATIONS, repo, seedDatabase, seedDepartments, type Db, type UserRecord } from './db';
 import { createPgDb, describeUrl, migratePg, parseDbUrl, toPgParams, type PgConnection } from './pg';
 import { openPglite } from './pglite';
 import { supabaseMigrationFiles } from './supabase-sql';
@@ -102,10 +102,13 @@ describe('schema dei database', { timeout: 120_000 }, () => {
         expect((await repo.user(db, 'm1'))?.role).toBe('MANAGER');
         await expect(repo.insertUser(db, user('x1', 'CAPO'))).rejects.toThrow();
       }
-      // la migrazione PostgreSQL v5 si può ripetere senza errori e lascia un solo vincolo sui ruoli
+      // le migrazioni PostgreSQL v5 e v6 si possono ripetere senza errori e lasciano un solo vincolo sui ruoli
       await pg.exec(PG_MIGRATIONS[4] as string);
+      await pg.exec(PG_MIGRATIONS[5] as string);
+      await pg.exec(PG_MIGRATIONS[5] as string);
       const checks = await pg.all<{ conname: string }>("SELECT conname FROM pg_constraint WHERE conrelid = 'users'::regclass AND contype = 'c' AND pg_get_constraintdef(oid) LIKE '%''HR''%'");
-      expect(checks.map((c) => c.conname)).toEqual(['users_role_check_v5']);
+      expect(checks.map((c) => c.conname)).toEqual(['users_role_check_v6']);
+      await repo.insertUser(pg, user('it1', 'IT'));
     } finally {
       await lite.close();
       await pg.close();
@@ -129,6 +132,55 @@ describe('schema dei database', { timeout: 120_000 }, () => {
         expect(await db.get<{ n: number }>('SELECT COUNT(*) AS n FROM biometric_credentials')).toEqual({ n: 1 });
         await repo.insertUser(db, user('m2', 'MANAGER'));
         expect((await repo.user(db, 'm2'))?.role).toBe('MANAGER');
+      } finally {
+        await db.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('ruolo IT e tabella dei dispositivi in entrambi i motori; SQLite v16→v17 conserva account, sessioni e dispositivi biometrici', async () => {
+    const user = (id: string, role: string) => ({ id, username: id, displayName: id, passwordHash: 'x', role, active: true, createdAt: '2026-12-16T00:00:00Z' }) as UserRecord;
+    const lite = openDatabase(':memory:');
+    const pg = await openPglite();
+    try {
+      for (const db of [lite, pg]) {
+        await repo.insertUser(db, user('it1', 'IT'));
+        expect((await repo.user(db, 'it1'))?.role).toBe('IT');
+        await seedDepartments(db, SEED_DEPARTMENTS);
+        const at = '2026-12-16T00:00:00Z';
+        await repo.insertDevice(db, { id: 'd1', kind: 'MACCHINA', code: 'M-1', name: '', department: 'WELDING LINE', totem: 'T-1', active: true, createdAt: at });
+        await repo.insertDevice(db, { id: 'd2', kind: 'TORNELLO', code: 'G-1', name: 'Nord', direction: 'INGRESSO', active: true, createdAt: at });
+        // codice e totem unici (anche tra maiuscole e minuscole); macchina senza totem e tornello senza verso rifiutati dal database
+        await expect(repo.insertDevice(db, { id: 'd3', kind: 'TORNELLO', code: 'm-1', name: '', direction: 'USCITA', active: true, createdAt: at })).rejects.toThrow();
+        await expect(repo.insertDevice(db, { id: 'd4', kind: 'MACCHINA', code: 'M-2', name: '', department: 'WELDING LINE', active: true, createdAt: at })).rejects.toThrow();
+        await expect(repo.insertDevice(db, { id: 'd5', kind: 'TORNELLO', code: 'G-2', name: '', active: true, createdAt: at })).rejects.toThrow();
+        expect((await repo.devices(db)).map((d) => d.code)).toEqual(['M-1', 'G-1']);
+      }
+    } finally {
+      await lite.close();
+      await pg.close();
+    }
+
+    const dir = mkdtempSync(join(tmpdir(), 'wsp-v17-'));
+    const path = join(dir, 'old.db');
+    try {
+      const raw = new DatabaseSync(path);
+      raw.exec('PRAGMA foreign_keys = ON;');
+      for (let v = 0; v < 16; v++) raw.exec(MIGRATIONS[v] as string);
+      raw.exec('PRAGMA user_version = 16');
+      raw.exec(`INSERT INTO users (id, username, display_name, password_hash, role, created_at) VALUES ('u1', 'boss', 'Boss', 'x', 'MANAGER', '2026-12-16')`);
+      raw.exec(`INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES ('t1', 'u1', '2026-12-16', '2027-01-16')`);
+      raw.exec(`INSERT INTO biometric_credentials (id, user_id, public_key, created_at) VALUES ('b1', 'u1', 'k', '2026-12-16')`);
+      raw.close();
+      const db = openDatabase(path);
+      try {
+        expect((await repo.user(db, 'u1'))?.role).toBe('MANAGER');
+        expect(await db.get<{ n: number }>('SELECT COUNT(*) AS n FROM sessions')).toEqual({ n: 1 });
+        expect(await db.get<{ n: number }>('SELECT COUNT(*) AS n FROM biometric_credentials')).toEqual({ n: 1 });
+        await repo.insertUser(db, user('it2', 'IT'));
+        expect(await repo.devices(db)).toEqual([]);
       } finally {
         await db.close();
       }

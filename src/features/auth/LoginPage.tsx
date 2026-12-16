@@ -5,6 +5,7 @@ import { ROLE_LABEL, type Role } from '../../domain/permissions';
 import { useApp } from '../../store/appStore';
 import { Badge, Button, Field, inputCls } from '../../components/ui/primitives';
 import { RegisterPage } from './RegisterPage';
+import { SetupPage } from './SetupPage';
 
 const ROLE_HINT: Record<Role, string> = {
   DIPENDENTE: 'Profilo, richieste e turni personali',
@@ -12,8 +13,9 @@ const ROLE_HINT: Record<Role, string> = {
   CAPOTURNO: 'Come il caporeparto, ma giustifica solo ritardi e straordinari (niente permessi)',
   HR: 'Accesso completo: timbrature QR, paghe, account',
   MANAGER: 'Vede tutti i reparti in sola lettura; decide solo per gli impiegati d’ufficio',
+  IT: 'Macchine, totem e tornelli delle timbrature; account HR e IT',
 };
-const ROLE_TONE = { DIPENDENTE: 'slate', CAPOTURNO: 'amber', CAPOREPARTO: 'blue', HR: 'violet', MANAGER: 'green' } as const;
+const ROLE_TONE = { DIPENDENTE: 'slate', CAPOTURNO: 'amber', CAPOREPARTO: 'blue', HR: 'violet', MANAGER: 'green', IT: 'red' } as const;
 
 export function LoginPage() {
   const login = useApp((s) => s.login);
@@ -58,6 +60,7 @@ export function LoginPage() {
   const accounts = config?.demoAccounts ?? [];
   const byRole = (r: Role) => accounts.filter((a) => a.role === r);
 
+  if (config?.setup) return <SetupPage />;
   if (registering && config?.registration) return <RegisterPage onBack={() => setRegistering(false)} />;
 
   return (
@@ -115,7 +118,7 @@ export function LoginPage() {
             <p className="mb-3 text-xs text-slate-500">
               Password per tutti: <code className="rounded bg-slate-100 px-1 py-0.5 dark:bg-slate-800">{config.demoPassword}</code>. Tocca un account per compilare il form.
             </p>
-            {(['HR', 'MANAGER', 'CAPOREPARTO', 'CAPOTURNO', 'DIPENDENTE'] as const).map((role) => {
+            {(['IT', 'HR', 'MANAGER', 'CAPOREPARTO', 'CAPOTURNO', 'DIPENDENTE'] as const).map((role) => {
               const list = byRole(role);
               if (!list.length) return null;
               const shown = role === 'DIPENDENTE' ? list.slice(0, 4) : list;

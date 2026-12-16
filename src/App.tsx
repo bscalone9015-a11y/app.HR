@@ -8,6 +8,7 @@ import { LoginPage } from './features/auth/LoginPage';
 import { NotificationBell } from './features/notifications/NotificationBell';
 import { AREA_PAGE, EmployeeView, isPersonalPage } from './features/employee/EmployeeView';
 import { DEPT_PAGE, isDeptPage, isManagerPage, ManagerView } from './features/manager/ManagerView';
+import { DevicesView, IT_MACHINES, IT_TURNSTILES, IT_USERS } from './features/it/DevicesView';
 import { PageHeader } from './components/PageTiles';
 import { biometricName } from './lib/biometric';
 import { usePage } from './lib/usePage';
@@ -111,7 +112,16 @@ function Workspace() {
   const area: DockItem = { id: AREA_PAGE, label: 'La mia area', icon: 'grid', badge: teamPending };
   const reparto: DockItem = { id: DEPT_PAGE, label: 'Gestione reparto', icon: 'factory', badge: leadPending };
   const viewer = isViewer(user.role);
-  const dockItems: DockItem[] = viewer
+  const isIt = user.role === 'IT';
+  const dockItems: DockItem[] = isIt
+    ? [
+        // IT: impianto delle timbrature (macchine con totem, tornelli) e account HR / IT
+        { id: null, label: 'Home', icon: 'home' },
+        { id: IT_MACHINES, label: 'Macchine', icon: 'factory' },
+        { id: IT_USERS, label: 'Utenti', icon: 'key' },
+        { id: 'it-profilo', label: 'Profilo', icon: 'user' },
+      ]
+    : viewer
     ? [
         // manager: vedono tutto (sola lettura); al centro le timbrature del doppio check
         { id: null, label: 'Home', icon: 'home' },
@@ -141,13 +151,15 @@ function Workspace() {
           { ...reparto, badge: 0 },
         ];
   // HR in gestione non ha un badge personale: il QR apre la postazione di lettura delle timbrature
-  const dockCenter = viewer && !user.employeeId
+  const dockCenter = isIt
+    ? { id: IT_TURNSTILES, label: 'Tornelli: ingresso e uscita' }
+    : viewer && !user.employeeId
     ? { id: 'checks', label: 'Timbrature: doppio check tornello e totem' }
     : hrManage && !user.employeeId ? { id: 'scans', label: 'Timbrature QR' } : { id: 'me-badge', label: 'QR lavoratore: badge per le timbrature' };
   // la voce della barra accesa: la pagina stessa o la sezione che la contiene
   const dockPages = [dockCenter.id, ...dockItems.map((d) => d.id)];
   const inDock = (id: string | null) => id === dockCenter.id || dockItems.some((d) => d.id === id);
-  const dockPage = inDock(page) ? page : isPersonalPage(page) && inDock(AREA_PAGE) ? AREA_PAGE : (isManagerPage(page) || isDeptPage(page)) && inDock(DEPT_PAGE) ? DEPT_PAGE : page;
+  const dockPage = inDock(page) ? page : isIt && page?.startsWith(IT_MACHINES) ? IT_MACHINES : isPersonalPage(page) && inDock(AREA_PAGE) ? AREA_PAGE : (isManagerPage(page) || isDeptPage(page)) && inDock(DEPT_PAGE) ? DEPT_PAGE : page;
   const personalRoute = page === null || page === AREA_PAGE || isPersonalPage(page);
 
   return (
@@ -158,7 +170,7 @@ function Workspace() {
             <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-brand-600 font-bold text-white">W</div>
             <div className="leading-tight">
               <p className="font-semibold">WorkShift Pro</p>
-              <p className="text-[11px] text-slate-500">{user.department ?? (isHr ? 'Tutti i reparti' : isViewer(user.role) ? 'Tutti i reparti · sola visione' : 'Area personale')}</p>
+              <p className="text-[11px] text-slate-500">{user.role === 'IT' ? 'Impianto e accessi' : user.department ?? (isHr ? 'Tutti i reparti' : isViewer(user.role) ? 'Tutti i reparti · sola visione' : 'Area personale')}</p>
             </div>
           </div>
           <div className="ml-auto flex flex-wrap items-center gap-2">
@@ -194,7 +206,9 @@ function Workspace() {
       </header>
       <main className="mx-auto max-w-7xl px-4 pb-28 pt-5">
         <BiometricOffer />
-        {showEmployee || (personalRoute && personalId) ? (
+        {isIt ? (
+          page === 'it-profilo' ? <AccountHome user={user} /> : <DevicesView page={page} onOpen={go} dockPages={dockPages} />
+        ) : showEmployee || (personalRoute && personalId) ? (
           // home (profilo), La mia area e pagine personali: anche i capi timbrano e chiedono ferie/permessi
           <EmployeeView employeeId={personalId ?? ''} canSimulateScans={can(user, 'scans.manage')} page={page} onOpen={go} dockPages={dockPages} />
         ) : personalRoute ? (
@@ -216,7 +230,7 @@ function AccountHome({ user }: { user: SessionUser }) {
   const rows = [
     ['Ruolo', ROLE_LABEL[user.role]],
     ['Utente', user.username],
-    ['Reparto', user.department ?? (isViewer(user.role) ? 'Tutti i reparti (sola visione)' : 'Tutti i reparti')],
+    ['Reparto', user.role === 'IT' ? 'Impianto: macchine, totem, tornelli' : user.department ?? (isViewer(user.role) ? 'Tutti i reparti (sola visione)' : 'Tutti i reparti')],
     ['Può decidere per', isViewer(user.role) ? 'Impiegati d’ufficio (permessi, giustificative, straordinari)' : undefined],
     ['Email', user.email],
     ['Telefono', user.phone],

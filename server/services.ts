@@ -5,7 +5,8 @@
 // ---------------------------------------------------------------------------
 import { randomUUID } from 'node:crypto';
 import { BALANCE_FOR_LEAVE, HOURLY_LEAVES, JOB_ROLE_PENDING, REMINDER_MINUTES, SHIFTS } from '../src/domain/constants';
-import { can, canAccessDepartment, canActOnEmployee, isDeptLead, isViewer, managerActsOn, type Capability, type SessionUser } from '../src/domain/permissions';
+import { can, canAccessDepartment, canActOnEmployee, isDeptLead, isViewer, manageableRoles, managerActsOn, ROLE_LABEL, type Capability, type Role, type SessionUser } from '../src/domain/permissions';
+import { DIRECTION_LABEL, type Device } from '../src/domain/devices';
 import {
   absenceStart,
   checkAbsenceThreshold,
@@ -38,6 +39,9 @@ import type {
   Notice,
   OnboardingInput,
   RegisterInput,
+  SetupInput,
+  DeviceInput,
+  DeviceUpdateInput,
   SafetyRoleInput,
   ScanInput,
   ShiftInput,
@@ -144,6 +148,30 @@ export function createServices(db: Db, clock: Clock) {
   };
   const requireDepartment = (actor: SessionUser, dept: DepartmentId) => {
     if (!canAccessDepartment(actor, dept)) throw forbidden('Il reparto non rientra nel tuo perimetro.');
+  };
+
+  /** L'IT gestisce solo gli account HR e IT */
+  const requireManageableRole = (actor: SessionUser, role: Role) => {
+    if (!manageableRoles(actor.role).includes(role)) throw forbidden(`Non puoi gestire account ${ROLE_LABEL[role]}.`);
+  };
+
+  /** Codici unici tra tutte le macchine, i totem e i tornelli */
+  const requireFreeCodes = async (d: Device) => {
+    const codes = [d.code, d.totem].filter((c): c is string => !!c).map((c) => c.toUpperCase());
+    if (d.totem && d.totem.toUpperCase() === d.code.toUpperCase()) throw new AppError(409, 'Codici uguali', 'La macchina e il suo totem vogliono due codici diversi.');
+    for (const other of await repo.devices(db)) {
+      if (other.id === d.id) continue;
+      const taken = [other.code, other.totem].filter((c): c is string => !!c).map((c) => c.toUpperCase());
+      const clash = codes.find((c) => taken.includes(c));
+      if (clash) throw new AppError(409, 'Codice già in uso', `${clash} è già assegnato a ${other.code}.`);
+    }
+  };
+
+  /** Le postazioni del reparto (scelte nel badge QR e al totem) sono le sue macchine attive */
+  const syncStations = async (department?: DepartmentId) => {
+    if (!department) return;
+    const codes = (await repo.devices(db)).filter((x) => x.kind === 'MACCHINA' && x.active && x.department === department).map((x) => x.code);
+    await repo.setDepartmentStations(db, department, codes);
   };
 
   /**
@@ -607,7 +635,9 @@ export function createServices(db: Db, clock: Clock) {
 
     async listUsers(actor: SessionUser): Promise<UserAccount[]> {
       requireCap(actor, 'users.manage');
-      return (await repo.users(db)).map(toAccount);
+      // l'IT vede e gestisce solo gli account HR e IT
+      const roles = manageableRoles(actor.role);
+      return (await repo.users(db)).filter((u) => roles.includes(u.role)).map(toAccount);
     },
 
     /**
@@ -617,6 +647,7 @@ export function createServices(db: Db, clock: Clock) {
     async createUser(actor: SessionUser, input: CreateUserInput): Promise<ServiceResult<UserAccount>> {
       return await transaction(db, async () => {
         requireCap(actor, 'users.manage');
+        requireManageableRole(actor, input.role);
         const displayName = joinName(input.firstName, input.lastName);
         await requireUniqueContacts(input);
         let employeeId: string | undefined;
@@ -687,6 +718,8 @@ export function createServices(db: Db, clock: Clock) {
         requireCap(actor, 'users.manage');
         const user = await repo.user(db, id);
         if (!user) throw notFound('Utente');
+        requireManageableRole(actor, user.role);
+        if (input.role) requireManageableRole(actor, input.role);
         if (input.active === false && user.id === actor.id) throw new AppError(409, 'Non puoi disattivare il tuo account');
         const messages: string[] = [];
 
@@ -841,6 +874,105 @@ export function createServices(db: Db, clock: Clock) {
       });
     },
 
+    /**
+     * Primo avvio della versione ufficiale: senza nessun account si crea l'account IT,
+     * che configura macchine e tornelli e crea i primi account HR. Poi non si può più usare.
+     */
+    async setupFirstAccount(input: SetupInput): Promise<ServiceResult<UserRecord>> {
+      return await transaction(db, async () => {
+        if ((await repo.userCount(db)) > 0) throw new AppError(409, 'Configurazione già completata', 'Accedi con un account esistente.');
+        const now = nowIso();
+        const user: UserRecord = {
+          id: `u-${randomUUID()}`,
+          username: input.username,
+          displayName: joinName(input.firstName, input.lastName),
+          passwordHash: hashPassword(input.password),
+          role: 'IT',
+          active: true,
+          createdAt: now,
+          phone: input.phone,
+          email: input.email,
+          onboardedAt: now,
+        };
+        await repo.insertUser(db, user);
+        await repo.audit(db, 'setup.completed', { id: user.id, username: user.username }, now, user.id);
+        return {
+          result: user,
+          notice: { kind: 'success', title: 'Account IT creato', message: 'Ora codifica macchine e tornelli e crea il primo account HR da "Utenti".' },
+        };
+      });
+    },
+
+    /** IT: nuova macchina (con il totem accanto) o nuovo tornello */
+    async addDevice(actor: SessionUser, input: DeviceInput): Promise<ServiceResult<Device>> {
+      return await transaction(db, async () => {
+        requireCap(actor, 'devices.manage');
+        const device: Device = {
+          id: `dev-${randomUUID()}`,
+          kind: input.kind,
+          code: input.code,
+          name: input.name ?? '',
+          department: input.kind === 'MACCHINA' ? input.department : undefined,
+          totem: input.kind === 'MACCHINA' ? input.totem : undefined,
+          direction: input.kind === 'TORNELLO' ? input.direction : undefined,
+          active: true,
+          createdAt: nowIso(),
+        };
+        if (device.department && !(await repo.department(db, device.department))) throw notFound('Reparto');
+        await requireFreeCodes(device);
+        await repo.insertDevice(db, device);
+        await syncStations(device.department);
+        await repo.audit(db, 'device.created', { id: device.id, kind: device.kind, code: device.code }, nowIso(), actor.id);
+        return {
+          result: device,
+          notice: {
+            kind: 'success',
+            title: device.kind === 'MACCHINA' ? 'Macchina codificata' : 'Tornello codificato',
+            message: device.kind === 'MACCHINA' ? `${device.code} in ${device.department}, totem ${device.totem}.` : `${device.code} · ${DIRECTION_LABEL[device.direction!]}.`,
+          },
+        };
+      });
+    },
+
+    /** IT: modifica codice, descrizione, reparto, totem, verso o stato (attivo / fuori servizio) */
+    async updateDevice(actor: SessionUser, id: string, input: DeviceUpdateInput): Promise<ServiceResult<Device>> {
+      return await transaction(db, async () => {
+        requireCap(actor, 'devices.manage');
+        const prev = await repo.device(db, id);
+        if (!prev) throw notFound('Dispositivo');
+        const machine = prev.kind === 'MACCHINA';
+        const next: Device = {
+          ...prev,
+          code: input.code ?? prev.code,
+          name: input.name ?? prev.name,
+          department: machine ? (input.department ?? prev.department) : undefined,
+          totem: machine ? (input.totem ?? prev.totem) : undefined,
+          direction: machine ? undefined : (input.direction ?? prev.direction),
+          active: input.active ?? prev.active,
+        };
+        if (next.department && !(await repo.department(db, next.department))) throw notFound('Reparto');
+        await requireFreeCodes(next);
+        await repo.updateDevice(db, next);
+        await syncStations(prev.department);
+        if (next.department !== prev.department) await syncStations(next.department);
+        await repo.audit(db, 'device.updated', { id, code: next.code }, nowIso(), actor.id);
+        return { result: next, notice: { kind: 'success', title: 'Dispositivo aggiornato', message: next.active ? next.code : `${next.code} · fuori servizio` } };
+      });
+    },
+
+    /** IT: elimina un dispositivo dall'elenco */
+    async removeDevice(actor: SessionUser, id: string): Promise<ServiceResult> {
+      return await transaction(db, async () => {
+        requireCap(actor, 'devices.manage');
+        const prev = await repo.device(db, id);
+        if (!prev) throw notFound('Dispositivo');
+        await repo.deleteDevice(db, id);
+        await syncStations(prev.department);
+        await repo.audit(db, 'device.deleted', { id, code: prev.code }, nowIso(), actor.id);
+        return { notice: { kind: 'success', title: 'Dispositivo eliminato', message: prev.code } };
+      });
+    },
+
     /** HR: nuova mansione nel catalogo, con la mansione che la gestisce */
     async addJobRole(actor: SessionUser, input: JobRoleInput): Promise<ServiceResult> {
       return await transaction(db, async () => {
@@ -900,6 +1032,7 @@ export function createServices(db: Db, clock: Clock) {
         requireCap(actor, 'users.manage');
         const user = await repo.user(db, id);
         if (!user) throw notFound('Utente');
+        requireManageableRole(actor, user.role);
         if (user.id === actor.id) throw new AppError(409, 'Non puoi eliminare il tuo account');
         if (user.role === 'HR' && (await repo.users(db)).filter((u) => u.role === 'HR' && u.active).length <= 1)
           throw new AppError(409, "Serve almeno un account HR attivo");

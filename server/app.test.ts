@@ -50,10 +50,12 @@ interface Client {
   cookie?: string;
 }
 
-const start = async (opts: { demo?: boolean; registration?: boolean } = {}) => {
+const start = async (opts: { demo?: boolean; registration?: boolean; virgin?: boolean } = {}) => {
   db = await openTestDb();
   await seedDatabase(db, buildSeed(TODAY));
   await seedDemoUsers(db, NOW);
+  // versione ufficiale appena azzerata: nessun account, restano reparti e cataloghi
+  if (opts.virgin) await db.transaction(() => repo.resetToVirgin(db));
   const app = await createApp({ db, clock, demo: opts.demo ?? true, registration: opts.registration, limiter: new LoginLimiter(5, 15 * 60 * 1000) });
   server = await new Promise<Server>((resolve) => {
     const s = app.listen(0, () => resolve(s));
@@ -1018,6 +1020,102 @@ describe('manager in sola lettura (tranne gli impiegati d’ufficio)', () => {
 });
 
 // ============================================================================
+describe('versione ufficiale vergine: account IT e dispositivi', () => {
+  const IT = { firstName: 'Ivo', lastName: 'Tecnico', phone: '+393331112233', email: 'it@azienda.it', username: 'it.admin', password: 'password-it-1' };
+  const setupIt = async (): Promise<Client> => {
+    await stop();
+    await start({ demo: false, virgin: true });
+    const res = await anon().call<RegisterResponse>('POST', '/auth/setup', IT);
+    expect(res.status).toBe(201);
+    expect(res.body.user.role).toBe('IT');
+    return client(res.headers.get('set-cookie')?.split(';')[0]);
+  };
+
+  it('azzeramento: nessun account né dato del personale, restano reparti e cataloghi', async () => {
+    await stop();
+    await start({ demo: false, virgin: true });
+    expect(await repo.userCount(db)).toBe(0);
+    const data = await (await import('./db')).loadState(db);
+    expect(data.employees).toHaveLength(0);
+    expect(data.requests).toHaveLength(0);
+    expect(Object.keys(data.attendance)).toHaveLength(0);
+    expect(data.devices).toHaveLength(0);
+    expect(data.departments).toHaveLength(6);
+    expect(data.departments.every((d) => d.stations.length === 0 && d.lead === 'Da nominare')).toBe(true);
+    expect(data.jobRoles.length).toBeGreaterThan(0);
+    expect(data.safetyRoles.length).toBeGreaterThan(0);
+    // la schermata di accesso chiede la configurazione iniziale, senza account di prova
+    const cfg = (await anon().call<AuthConfig>('GET', '/auth/config')).body;
+    expect(cfg.setup).toBe(true);
+    expect(cfg.demoAccounts).toBeUndefined();
+  });
+
+  it("primo avvio: si crea l'account IT una sola volta, poi la configurazione è chiusa", async () => {
+    const it = await setupIt();
+    expect((await anon().call<AuthConfig>('GET', '/auth/config')).body.setup).toBeUndefined();
+    expect((await anon().call('POST', '/auth/setup', { ...IT, username: 'altro.it', email: 'altro@azienda.it', phone: '+393331112244' })).status).toBe(409);
+    // l'IT non vede il personale
+    const s = await it.state();
+    expect(s.employees).toHaveLength(0);
+    expect(s.departments).toHaveLength(6);
+    // in demo la configurazione iniziale non esiste
+    await stop();
+    await start();
+    expect((await anon().call<AuthConfig>('GET', '/auth/config')).body.setup).toBeUndefined();
+    expect((await anon().call('POST', '/auth/setup', IT)).status).toBe(409);
+  });
+
+  it("l'IT codifica macchine con totem e tornelli; le macchine attive sono le postazioni del reparto", async () => {
+    const it = await setupIt();
+    const m = await it.call('POST', '/devices', { kind: 'MACCHINA', code: 'pressa hf 01', name: 'Pressa 400 t', department: 'PRESSE HF+TAGLIO', totem: 'totem-pressa-01' });
+    expect(m.status).toBe(201);
+    let s = m.body.state;
+    const dev = s.devices.find((d) => d.code === 'PRESSA-HF-01')!;
+    expect(dev.totem).toBe('TOTEM-PRESSA-01');
+    expect(s.departments.find((d) => d.id === 'PRESSE HF+TAGLIO')!.stations).toEqual(['PRESSA-HF-01']);
+    // codici unici tra macchine e totem, totem obbligatorio, verso del tornello obbligatorio
+    expect((await it.call('POST', '/devices', { kind: 'MACCHINA', code: 'TOTEM-PRESSA-01', department: 'WELDING LINE', totem: 'TOTEM-X' })).status).toBe(409);
+    expect((await it.call('POST', '/devices', { kind: 'MACCHINA', code: 'ROBOT-1', department: 'WELDING LINE' })).status).toBe(400);
+    expect((await it.call('POST', '/devices', { kind: 'TORNELLO', code: 'TORNELLO-NORD' })).status).toBe(400);
+    expect((await it.call('POST', '/devices', { kind: 'TORNELLO', code: 'TORNELLO-NORD', direction: 'INGRESSO_USCITA' })).status).toBe(201);
+    // fuori servizio: la macchina esce dalle postazioni; spostata di reparto, segue il reparto
+    s = (await it.call('PATCH', `/devices/${dev.id}`, { active: false })).body.state;
+    expect(s.departments.find((d) => d.id === 'PRESSE HF+TAGLIO')!.stations).toEqual([]);
+    s = (await it.call('PATCH', `/devices/${dev.id}`, { active: true, department: 'WELDING LINE' })).body.state;
+    expect(s.departments.find((d) => d.id === 'WELDING LINE')!.stations).toEqual(['PRESSA-HF-01']);
+    s = (await it.call('DELETE', `/devices/${dev.id}`, {})).body.state;
+    expect(s.devices.map((d) => d.code)).toEqual(['TORNELLO-NORD']);
+    expect(s.departments.find((d) => d.id === 'WELDING LINE')!.stations).toEqual([]);
+  });
+
+  it("l'IT crea il primo HR e gestisce solo account HR e IT; i dispositivi sono solo dell'IT", async () => {
+    const it = await setupIt();
+    const hrInput = { username: 'hr.rossi', firstName: 'Anna', lastName: 'Rossi', password: 'password-hr-1', role: 'HR', phone: '+393331112255', email: 'hr@azienda.it' };
+    expect((await it.call('POST', '/users', hrInput)).status).toBe(201);
+    expect((await it.call('POST', '/users', { ...hrInput, username: 'capo.x', role: 'CAPOREPARTO', department: 'WELDING LINE', phone: '+393331112266', email: 'c@azienda.it' })).status).toBe(403);
+    const hr = await as('hr.rossi', 'password-hr-1');
+    expect((await hr.call('POST', '/devices', { kind: 'TORNELLO', code: 'T-1', direction: 'INGRESSO' })).status).toBe(403);
+    const users = (await it.call<UserAccount[]>('GET', '/users')).body;
+    expect(users.map((u) => u.role).sort()).toEqual(['HR', 'IT']);
+    // l'HR vede tutti gli account e può creare anche altri IT
+    expect((await hr.call<UserAccount[]>('GET', '/users')).body).toHaveLength(2);
+    // l'IT non può togliere o declassare l'HR in un ruolo che non gestisce
+    const hrId = users.find((u) => u.role === 'HR')!.id;
+    expect((await it.call('PATCH', `/users/${hrId}`, { role: 'CAPOTURNO', department: 'WELDING LINE' })).status).toBe(403);
+  });
+
+  it('demo: account IT e impianto di esempio (una macchina con totem per postazione, due tornelli)', async () => {
+    const { ensureDemoDevices } = await import('./auth');
+    await db.transaction(() => ensureDemoDevices(db, NOW));
+    const it = await as('it.admin');
+    const s = await it.state();
+    const machines = s.devices.filter((d) => d.kind === 'MACCHINA');
+    expect(machines.length).toBe(s.departments.reduce((n, d) => n + d.stations.length, 0));
+    expect(s.devices.filter((d) => d.kind === 'TORNELLO').map((d) => d.direction).sort()).toEqual(['INGRESSO', 'USCITA']);
+    expect((await anon().call<AuthConfig>('GET', '/auth/config')).body.demoAccounts!.some((a) => a.username === 'it.admin')).toBe(true);
+  });
+});
+
 describe('gerarchia delle mansioni', () => {
   /** HR affida le mansioni: emp-89421 Responsabile Manutenzione, emp-89422 Manutentore, emp-89423 Manager di Plant */
   const assign = async () => {

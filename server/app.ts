@@ -25,6 +25,7 @@ import {
   readSessionToken,
   scopeSnapshot,
   seedDemoUsers,
+  ensureDemoDevices,
   sessionUser,
   setSessionCookie,
   toSessionUser,
@@ -56,6 +57,9 @@ import {
   departmentRolesSchema,
   jobRoleSchema,
   jobRoleManagerSchema,
+  setupSchema,
+  deviceSchema,
+  deviceUpdateSchema,
 } from './schemas';
 import { AppError, createServices, type Clock, type ServiceResult } from './services';
 import { simulateShifts } from './simulator';
@@ -84,7 +88,7 @@ export interface AppOptions {
   registerLimiter?: LoginLimiter;
 }
 
-const PUBLIC_API = new Set(['/api/health', '/api/auth/config', '/api/auth/login', '/api/auth/register', '/api/auth/biometric/login-options', '/api/auth/biometric/login']);
+const PUBLIC_API = new Set(['/api/health', '/api/auth/config', '/api/auth/login', '/api/auth/register', '/api/auth/setup', '/api/auth/biometric/login-options', '/api/auth/biometric/login']);
 
 /** Express 4 non intercetta le promesse rifiutate: ogni handler asincrono passa l'errore a next */
 function catchAsync(app: express.Express) {
@@ -211,13 +215,38 @@ export async function createApp({ db, clock = () => new Date(), demo = false, st
 
   app.get('/api/auth/config', async (_req, res) => {
     const signup = registration ? { registration, departments: (await repo.departments(db)).map((d) => d.id) } : { registration };
-    const body: AuthConfig = demo ? { demo, demoPassword: DEMO_PASSWORD, demoAccounts: await demoAccountList(db), ...signup } : { demo, ...signup };
+    // versione ufficiale appena installata: nessun account, la schermata di accesso chiede di creare l'account IT
+    const setup = !demo && (await repo.userCount(db)) === 0;
+    const body: AuthConfig = demo ? { demo, demoPassword: DEMO_PASSWORD, demoAccounts: await demoAccountList(db), ...signup } : { demo, ...signup, ...(setup ? { setup } : {}) };
     res.json(body);
+  });
+
+  /** Primo avvio: crea l'account IT (solo finché non esiste nessun account), poi entra subito */
+  app.post('/api/auth/setup', async (req, res) => {
+    const now = clock();
+    const key = `${req.ip}|setup`;
+    const wait = registerLimiter.retryAfter(key, now.getTime());
+    if (wait > 0) {
+      res.set('Retry-After', String(wait));
+      throw new AppError(429, 'Troppi tentativi', `Riprova tra ${Math.ceil(wait / 60)} minuti.`);
+    }
+    registerLimiter.fail(key, now.getTime());
+    const parsed = setupSchema.safeParse(req.body ?? {});
+    if (!parsed.success) throw new AppError(400, 'Dati non validi', firstIssue(parsed.error));
+    const out = await services.setupFirstAccount(parsed.data);
+    const user = out.result as UserRecord;
+    const session = await transaction(db, async () => await createSession(db, user.id, now));
+    version++;
+    broadcast();
+    setSessionCookie(req, res, session.token, session.expires);
+    const body: RegisterResponse = { user: toSessionUser(user), notice: out.notice };
+    res.status(201).json(body);
   });
 
   /** Nuovo lavoratore: crea account e scheda nel listone del reparto scelto, poi entra subito */
   app.post('/api/auth/register', async (req, res) => {
     if (!registration) throw new AppError(403, 'Registrazione chiusa', "Chiedi all'ufficio HR di crearti l'accesso.");
+    if (!demo && (await repo.userCount(db)) === 0) throw new AppError(409, 'App non ancora configurata', "L'ufficio IT deve completare la configurazione iniziale.");
     const now = clock();
     const key = `${req.ip}|register`;
     const wait = registerLimiter.retryAfter(key, now.getTime());
@@ -389,6 +418,9 @@ export async function createApp({ db, clock = () => new Date(), demo = false, st
   app.post('/api/users', mutation(createUserSchema, (b, a) => services.createUser(a, b), 201));
   app.post('/api/safety-roles', mutation(safetyRoleSchema, (b, a) => services.addSafetyRole(a, b), 201));
   app.delete('/api/safety-roles/:name', mutation(emptySchema, (_b, a, req) => services.removeSafetyRole(a, param(req, 'name'))));
+  app.post('/api/devices', mutation(deviceSchema, (b, a) => services.addDevice(a, b), 201));
+  app.patch('/api/devices/:id', mutation(deviceUpdateSchema, (b, a, req) => services.updateDevice(a, param(req, 'id'), b)));
+  app.delete('/api/devices/:id', mutation(emptySchema, (_b, a, req) => services.removeDevice(a, param(req, 'id'))));
   app.post('/api/job-roles', mutation(jobRoleSchema, (b, a) => services.addJobRole(a, b), 201));
   app.patch('/api/job-roles/:name', mutation(jobRoleManagerSchema, (b, a, req) => services.setJobRoleManager(a, param(req, 'name'), b)));
   app.delete('/api/job-roles/:name', mutation(emptySchema, (_b, a, req) => services.removeJobRole(a, param(req, 'name'))));
@@ -405,6 +437,7 @@ export async function createApp({ db, clock = () => new Date(), demo = false, st
     const session = await transaction(db, async () => {
       await seedDatabase(db, buildSeed(toISODate(now)));
       await seedDemoUsers(db, now);
+      await ensureDemoDevices(db, now);
       const again = await repo.userByUsername(db, actor.username);
       return again ? { session: await createSession(db, again.id, now), user: toSessionUser(again) } : undefined;
     });

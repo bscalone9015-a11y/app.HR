@@ -4,8 +4,8 @@ import { resolve } from 'node:path';
 import { buildSeed, SEED_DEPARTMENTS } from '../src/domain/seed';
 import { toISODate } from '../src/lib/dates';
 import { createApp } from './app';
-import { createInitialAdmin, ensureManagerAccounts, seedDemoUsers } from './auth';
-import { openDatabase, repo, seedDatabase, seedDepartments, type Db } from './db';
+import { createInitialAdmin, ensureDemoDevices, ensureManagerAccounts, seedDemoUsers } from './auth';
+import { LEAD_TO_APPOINT, openDatabase, repo, seedDatabase, seedDepartments, type Db } from './db';
 import { describeUrl, openPostgres } from './pg';
 
 // Variabili da .env (es. DATABASE_URL di Supabase): quelle già impostate nell'ambiente hanno la precedenza
@@ -35,7 +35,8 @@ if (await repo.isEmpty(db)) {
     await seedDatabase(db, buildSeed(toISODate(now)));
     console.log('[db] database vuoto: caricati i dati demo');
   } else {
-    await seedDepartments(db, SEED_DEPARTMENTS);
+    // versione ufficiale: reparti senza postazioni (le codifica l'IT) e senza caporeparto (lo nomina l'HR)
+    await seedDepartments(db, SEED_DEPARTMENTS.map((d) => ({ ...d, lead: LEAD_TO_APPOINT, stations: [] })));
     console.log('[db] database vuoto: creati i 6 reparti');
   }
 }
@@ -53,15 +54,17 @@ if ((await repo.userCount(db)) === 0) {
     const accounts = await db.transaction(() => seedDemoUsers(db, now));
     console.log(`[auth] creati ${accounts.length} account demo (password: demo1234) — es. hr.admin, capo.presse, emp-89421`);
   } else {
-    console.error('[auth] nessun utente: imposta ADMIN_USERNAME e ADMIN_PASSWORD per creare il primo account HR');
-    process.exit(1);
+    // versione ufficiale vergine: il primo account (IT) si crea dal browser, nella schermata di accesso
+    console.log('[auth] nessun account: apri l\'app dal browser e crea l\'account IT (configurazione iniziale)');
   }
 }
 
 // Demo: account dei manager (Plant, Quality, Production, Logistics, Project) anche sui database già avviati
 if (demo) {
   const added = await db.transaction(() => ensureManagerAccounts(db, now));
-  if (added) console.log(`[auth] creati ${added} account manager in sola lettura (es. plant.manager, password demo)`);
+  if (added) console.log(`[auth] creati ${added} account demo mancanti (manager e IT, password demo)`);
+  const devices = await db.transaction(() => ensureDemoDevices(db, now));
+  if (devices) console.log(`[db] codificati ${devices} dispositivi demo (macchine con totem e tornelli)`);
 }
 
 // Timbrature demo di ogni giorno. Con Supabase le registra il database stesso ogni 10 minuti (pg_cron),
