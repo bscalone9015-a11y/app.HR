@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api, ApiError } from '../../api/client';
 import type { CreateUserInput, UserAccount } from '../../domain/api';
-import { isDeptLead, ROLE_LABEL, ROLES, type Role } from '../../domain/permissions';
+import { isDeptLead, needsDepartment, ROLE_LABEL, ROLES, type Role } from '../../domain/permissions';
 import type { DepartmentId } from '../../domain/types';
 import { useApp } from '../../store/appStore';
 import { jobRoleOptions } from '../../domain/hierarchy';
@@ -11,7 +11,7 @@ import { formatDateTime } from '../../lib/dates';
 import { EMAIL_ERROR, isValidEmail, isValidPhone, joinName, PHONE_ERROR, PHONE_PREFIXES, splitName, splitPhone } from '../../domain/contacts';
 import { ChoiceAnswer, PhoneAnswer, QuestionFlow, Summary, TextAnswer, type Question } from '../../components/QuestionFlow';
 
-const ROLE_TONE = { DIPENDENTE: 'slate', CAPOTURNO: 'amber', CAPOREPARTO: 'blue', HR: 'violet' } as const;
+const ROLE_TONE = { DIPENDENTE: 'slate', CAPOTURNO: 'amber', CAPOREPARTO: 'blue', HR: 'violet', MANAGER: 'green' } as const;
 
 /** HR: gestione account e accessi */
 export function UsersPanel() {
@@ -88,7 +88,7 @@ export function UsersPanel() {
                 </td>
                 <td className={td}><Badge tone={ROLE_TONE[u.role]}>{ROLE_LABEL[u.role]}</Badge></td>
                 <td className={`${td} text-xs`}>
-                  {u.role === 'HR' ? 'Tutti i reparti' : isDeptLead(u.role) ? u.department : (() => {
+                  {u.role === 'HR' ? 'Tutti i reparti' : u.role === 'MANAGER' ? 'Tutti i reparti (sola lettura)' : isDeptLead(u.role) ? u.department : (() => {
                     const e = employees.find((x) => x.id === u.employeeId);
                     return e ? <><span className="font-mono">{e.code}</span> · {e.department}</> : '—';
                   })()}
@@ -218,7 +218,7 @@ function CreateUserModal({ open, onClose, onCreated, candidates }: { open: boole
     { id: 'phone', title: 'Numero di cellulare', hint: 'Il prefisso +39 è già impostato', valid: isValidPhone(phone) && number.replace(/\D/g, '').length >= 6, error: PHONE_ERROR, render: () => <PhoneAnswer prefix={prefix} number={number} onPrefix={setPrefix} onNumber={setNumber} /> },
     { id: 'email', title: 'Indirizzo e-mail', valid: isValidEmail(email), error: EMAIL_ERROR, render: () => <TextAnswer name="email" type="email" inputMode="email" autoCapitalize="none" placeholder="nome@azienda.it" value={email} onValue={setEmail} /> },
   );
-  if (role && role !== 'HR')
+  if (role && needsDepartment(role))
     questions.push({
       id: 'department',
       title: 'A quale reparto è stato assegnato?',
@@ -267,7 +267,7 @@ function CreateUserModal({ open, onClose, onCreated, candidates }: { open: boole
             { label: 'Nome', value: joinName(firstName, lastName) },
             { label: 'Cellulare', value: `${prefix} ${number.trim()}` },
             { label: 'E-mail', value: email.trim() },
-            ...(role && role !== 'HR' ? [{ label: isEmployee ? 'Reparto' : 'Reparto gestito', value: department ?? '—' }] : []),
+            ...(role && needsDepartment(role) ? [{ label: isEmployee ? 'Reparto' : 'Reparto gestito', value: department ?? '—' }] : []),
             ...(isEmployee ? [{ label: 'Mansione', value: jobRole }, { label: 'Macchina', value: 'assegnata dal QR del totem' }, { label: 'Matricola', value: <span className="font-mono">{code}</span> }] : []),
             { label: 'Nome utente', value: <span className="font-mono">{effectiveUsername}</span> },
           ]} />
@@ -294,7 +294,7 @@ function CreateUserModal({ open, onClose, onCreated, candidates }: { open: boole
       lastName,
       phone,
       email: email.trim(),
-      department: role === 'HR' ? undefined : department,
+      department: needsDepartment(role) ? department : undefined,
       employeeId: isEmployee ? linked : undefined,
       jobRole: isEmployee ? jobRole : undefined,
       username: effectiveUsername,

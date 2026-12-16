@@ -4,7 +4,7 @@
 // ---------------------------------------------------------------------------
 import type { DepartmentId, Employee } from './types';
 
-export const ROLES = ['DIPENDENTE', 'CAPOTURNO', 'CAPOREPARTO', 'HR'] as const;
+export const ROLES = ['DIPENDENTE', 'CAPOTURNO', 'CAPOREPARTO', 'HR', 'MANAGER'] as const;
 export type Role = (typeof ROLES)[number];
 
 export const ROLE_LABEL: Record<Role, string> = {
@@ -12,6 +12,7 @@ export const ROLE_LABEL: Record<Role, string> = {
   CAPOTURNO: 'Capoturno',
   CAPOREPARTO: 'Caporeparto',
   HR: 'HR',
+  MANAGER: 'Manager',
 };
 
 export const CAPABILITIES = [
@@ -69,7 +70,26 @@ export const ROLE_CAPABILITIES: Record<Role, readonly Capability[]> = {
   // Niente straordinari, analytics e listone: vede la squadra del suo turno. Giustifica ritardi e mancate timbrature.
   CAPOTURNO: LEAD_CAPS.filter((c) => !(['leave.decide', 'overtime.decide', 'analytics.view', 'roster.manage'] as Capability[]).includes(c)),
   HR: CAPABILITIES,
+  // Manager (Plant, Quality, Production, Logistics, Project): vedono tutto, in sola lettura.
+  // Decidono soltanto per gli impiegati d'ufficio (vedi canActOnEmployee e managerActsOn).
+  MANAGER: ['manager.view', 'absences.view', 'attendance.view', 'analytics.view', 'departments.all', 'payroll.view'],
 };
+
+/** Reparto e mansione degli impiegati d'ufficio: gli unici su cui i manager possono intervenire */
+export const OFFICE_DEPARTMENT = 'OFFICE';
+export const OFFICE_JOB_ROLE = 'Impiegato Ufficio';
+export const isOfficeEmployee = (e: Pick<Employee, 'department'> & { role?: string }): boolean =>
+  e.department === OFFICE_DEPARTMENT || e.role === OFFICE_JOB_ROLE;
+
+/** Ruolo con visione completa ma senza poter intervenire (salvo gli impiegati d'ufficio) */
+export const isViewer = (role: Role): boolean => role === 'MANAGER';
+
+/** Il ruolo lavora su un reparto o è un lavoratore (serve il reparto alla creazione dell'accesso) */
+export const needsDepartment = (role: Role): boolean => role === 'DIPENDENTE' || isDeptLead(role);
+
+/** Il manager può decidere per questo lavoratore? Solo impiegati d'ufficio, mai se stesso */
+export const managerActsOn = (user: Pick<SessionUser, 'role' | 'employeeId'>, e: Pick<Employee, 'id' | 'department'> & { role?: string }): boolean =>
+  isViewer(user.role) && user.employeeId !== e.id && isOfficeEmployee(e);
 
 /** Utente autenticato (senza dati sensibili) */
 export interface SessionUser {
@@ -99,7 +119,12 @@ export const isDeptLead = (role: Role): boolean => role === 'CAPOREPARTO' || rol
 
 /**
  * L'utente può operare su questo lavoratore?
- * HR: tutti · Caporeparto/Capoturno: lavoratori del proprio reparto · Dipendente: solo se stesso.
+ * HR: tutti · Caporeparto/Capoturno: lavoratori del proprio reparto · Dipendente: solo se stesso ·
+ * Manager: se stesso e gli impiegati d'ufficio (vede tutto, ma non interviene sugli altri).
  */
-export const canActOnEmployee = (user: SessionUser, employee: Pick<Employee, 'id' | 'department'>): boolean =>
-  user.role === 'DIPENDENTE' ? user.employeeId === employee.id : canAccessDepartment(user, employee.department);
+export const canActOnEmployee = (user: SessionUser, employee: Pick<Employee, 'id' | 'department'> & { role?: string }): boolean =>
+  user.role === 'DIPENDENTE'
+    ? user.employeeId === employee.id
+    : isViewer(user.role)
+      ? user.employeeId === employee.id || isOfficeEmployee(employee)
+      : canAccessDepartment(user, employee.department);

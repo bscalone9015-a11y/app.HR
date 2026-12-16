@@ -368,6 +368,37 @@ export const MIGRATIONS: string[] = [
     ('Carrellista/magazziniere', 'Manager di Logistica', 17),
     ('Carrellista di linea produttiva', 'Responsabile Produzione', 18);
   `,
+  // v16 — ruolo Manager (vede tutto in sola lettura): nuovo vincolo sui ruoli, tabella utenti ricostruita
+  // conservando sessioni e dispositivi biometrici
+  `
+  CREATE TABLE sessions_v16 AS SELECT * FROM sessions;
+  CREATE TABLE biometric_v16 AS SELECT * FROM biometric_credentials;
+  CREATE TABLE users_v16 (
+    id            TEXT PRIMARY KEY,
+    username      TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    display_name  TEXT NOT NULL,
+    password_hash TEXT NOT NULL,
+    role          TEXT NOT NULL CHECK (role IN ('DIPENDENTE','CAPOREPARTO','CAPOTURNO','HR','MANAGER')),
+    employee_id   TEXT REFERENCES employees(id) ON DELETE SET NULL,
+    department    TEXT REFERENCES departments(id),
+    active        INTEGER NOT NULL DEFAULT 1,
+    created_at    TEXT NOT NULL,
+    phone         TEXT,
+    email         TEXT,
+    onboarded_at  TEXT,
+    CHECK (role <> 'DIPENDENTE' OR employee_id IS NOT NULL),
+    CHECK (role NOT IN ('CAPOREPARTO','CAPOTURNO') OR department IS NOT NULL)
+  );
+  INSERT INTO users_v16 (id, username, display_name, password_hash, role, employee_id, department, active, created_at, phone, email, onboarded_at)
+    SELECT id, username, display_name, password_hash, role, employee_id, department, active, created_at, phone, email, onboarded_at FROM users;
+  DROP TABLE users;
+  ALTER TABLE users_v16 RENAME TO users;
+  CREATE UNIQUE INDEX idx_users_employee ON users(employee_id) WHERE employee_id IS NOT NULL;
+  INSERT OR IGNORE INTO sessions SELECT * FROM sessions_v16;
+  INSERT OR IGNORE INTO biometric_credentials SELECT * FROM biometric_v16;
+  DROP TABLE sessions_v16;
+  DROP TABLE biometric_v16;
+  `,
 ];
 
 /**
@@ -750,6 +781,23 @@ export const PG_MIGRATIONS: string[] = [
     ('Carrellista di linea produttiva', 'Responsabile Produzione', 18)
     ON CONFLICT (name) DO NOTHING;
   ALTER TABLE job_roles ENABLE ROW LEVEL SECURITY;
+  `,
+  // v5 — ruolo Manager (Plant, Quality, Production, Logistics, Project): vede tutto in sola lettura.
+  // Si può eseguire più volte (server e integrazione GitHub di Supabase): sostituisce il vincolo sui ruoli.
+  `
+  DO $$
+  DECLARE c record;
+  BEGIN
+    FOR c IN SELECT conname FROM pg_constraint
+      WHERE conrelid = 'users'::regclass AND contype = 'c'
+        AND pg_get_constraintdef(oid) LIKE '%''HR''%' AND conname <> 'users_role_check_v5'
+    LOOP
+      EXECUTE format('ALTER TABLE users DROP CONSTRAINT %I', c.conname);
+    END LOOP;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'users'::regclass AND conname = 'users_role_check_v5') THEN
+      ALTER TABLE users ADD CONSTRAINT users_role_check_v5 CHECK (role IN ('DIPENDENTE','CAPOREPARTO','CAPOTURNO','HR','MANAGER'));
+    END IF;
+  END $$;
   `,
 ];
 

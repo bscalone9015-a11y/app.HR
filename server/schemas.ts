@@ -1,7 +1,7 @@
 // Validazione degli input HTTP: nessun dato raggiunge i servizi senza passare da qui
 import { z } from 'zod';
 import { EMAIL_ERROR, EMAIL_RE, normalizePhone, PHONE_ERROR, PHONE_RE } from '../src/domain/contacts';
-import { ROLES } from '../src/domain/permissions';
+import { needsDepartment, ROLES } from '../src/domain/permissions';
 import {
   DEPARTMENT_IDS,
   EMPLOYEE_STATUSES,
@@ -130,7 +130,7 @@ export const createUserSchema = z
     username: username.optional(),
     password,
   })
-  .refine((u) => u.role === 'HR' || !!u.department, { message: 'Seleziona il reparto', path: ['department'] })
+  .refine((u) => !needsDepartment(u.role) || !!u.department, { message: 'Seleziona il reparto', path: ['department'] })
   .refine((u) => u.role === 'DIPENDENTE' || !!u.username, { message: 'Nome utente obbligatorio', path: ['username'] });
 
 export const updateUserSchema = z

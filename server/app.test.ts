@@ -957,6 +957,67 @@ describe('mansioni e ruoli di sicurezza (solo HR)', () => {
 });
 
 // ============================================================================
+describe('manager in sola lettura (tranne gli impiegati d’ufficio)', () => {
+  const MANAGERS = ['plant.manager', 'quality.manager', 'production.manager', 'logistics.manager', 'project.manager'];
+
+  it('i cinque manager accedono e vedono tutto come l’HR', async () => {
+    const all = await (await as('hr.admin')).state();
+    for (const username of MANAGERS) {
+      const m = await as(username);
+      const me = await m.call<MeResponse>('GET', '/auth/me');
+      expect(me.body.user.role).toBe('MANAGER');
+      const s = await m.state();
+      expect(s.employees).toHaveLength(all.employees.length);
+      expect(s.departments).toHaveLength(all.departments.length);
+      expect(s.requests).toHaveLength(all.requests.length);
+    }
+  });
+
+  it('non possono intervenire sui reparti produttivi: listone, turni, permessi, account, mansioni', async () => {
+    const hr = await as('hr.admin');
+    const s = await hr.state();
+    const worker = s.employees.find((e) => e.department === 'PRESSE HF+TAGLIO' && !e.indirect)!;
+    const created = await hr.call<MutationResponse<{ id: string }>>('POST', '/leave-requests', leave(worker.id));
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+
+    const m = await as('plant.manager');
+    expect((await m.call('POST', `/leave-requests/${created.body.result!.id}/decision`, { decision: 'Approvato' })).status).toBe(403);
+    expect((await m.call('POST', '/leave-requests', leave(worker.id))).status).toBe(403);
+    expect((await m.call('PUT', '/shifts', { employeeId: worker.id, day: 'Ven', code: 'M' })).status).toBe(403);
+    expect((await m.call('PUT', `/employees/${worker.id}`, { ...worker, monthlyHours: 100 })).status).toBe(403);
+    expect((await m.call('GET', '/users')).status).toBe(403);
+    expect((await m.call('POST', '/job-roles', { name: 'Prova' })).status).toBe(403);
+    expect((await m.call('POST', '/safety-roles', { name: 'Prova' })).status).toBe(403);
+    // niente è cambiato
+    expect((await hr.state()).requests.find((r) => r.id === created.body.result!.id)?.status).toBe('In attesa');
+  });
+
+  it('decidono permessi e giustificative degli impiegati d’ufficio', async () => {
+    const hr = await as('hr.admin');
+    const s = await hr.state();
+    const office = s.employees.find((e) => e.department === 'OFFICE')!;
+    expect(office).toBeDefined();
+    const created = await hr.call<MutationResponse<{ id: string }>>('POST', '/leave-requests', leave(office.id));
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    const m = await as('quality.manager');
+    const ok = await m.call('POST', `/leave-requests/${created.body.result!.id}/decision`, { decision: 'Approvato' });
+    expect(ok.status, JSON.stringify(ok.body)).toBe(200);
+
+    // giustificativa di un ritardo inviata dal manager per l'impiegato, poi decisa da un altro manager
+    const j = await m.call<MutationResponse<{ id: string }>>('POST', '/justifications', { employeeId: office.id, date: addDays(TODAY, -1), anomaly: 'Ritardo', reason: 'Ritardo trasporti / traffico', actualTime: '08:20', notes: '' });
+    expect(j.status, JSON.stringify(j.body)).toBe(201);
+    expect((await (await as('logistics.manager')).call('POST', `/justifications/${j.body.result!.id}/decision`, { decision: 'Approvato' })).status).toBe(200);
+  });
+
+  it("l'HR crea un altro account manager senza reparto", async () => {
+    const hr = await as('hr.admin');
+    const res = await hr.call('POST', '/users', { role: 'MANAGER', firstName: 'Anna', lastName: 'Conti', phone: '+393491112233', email: 'anna.conti@workshift.example', username: 'hse.manager', password: 'Password-1234' });
+    expect(res.status, JSON.stringify(res.body)).toBe(201);
+    expect((await (await as('hse.manager', 'Password-1234')).call<MeResponse>('GET', '/auth/me')).body.user.role).toBe('MANAGER');
+  });
+});
+
+// ============================================================================
 describe('gerarchia delle mansioni', () => {
   /** HR affida le mansioni: emp-89421 Responsabile Manutenzione, emp-89422 Manutentore, emp-89423 Manager di Plant */
   const assign = async () => {

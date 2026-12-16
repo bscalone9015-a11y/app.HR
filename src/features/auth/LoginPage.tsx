@@ -11,8 +11,9 @@ const ROLE_HINT: Record<Role, string> = {
   CAPOREPARTO: 'Approvazioni, turni e listone del reparto',
   CAPOTURNO: 'Come il caporeparto, ma giustifica solo ritardi e straordinari (niente permessi)',
   HR: 'Accesso completo: timbrature QR, paghe, account',
+  MANAGER: 'Vede tutti i reparti in sola lettura; decide solo per gli impiegati d’ufficio',
 };
-const ROLE_TONE = { DIPENDENTE: 'slate', CAPOTURNO: 'amber', CAPOREPARTO: 'blue', HR: 'violet' } as const;
+const ROLE_TONE = { DIPENDENTE: 'slate', CAPOTURNO: 'amber', CAPOREPARTO: 'blue', HR: 'violet', MANAGER: 'green' } as const;
 
 export function LoginPage() {
   const login = useApp((s) => s.login);

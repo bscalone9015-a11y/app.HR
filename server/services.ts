@@ -5,7 +5,7 @@
 // ---------------------------------------------------------------------------
 import { randomUUID } from 'node:crypto';
 import { BALANCE_FOR_LEAVE, HOURLY_LEAVES, JOB_ROLE_PENDING, REMINDER_MINUTES, SHIFTS } from '../src/domain/constants';
-import { can, canAccessDepartment, canActOnEmployee, isDeptLead, type Capability, type SessionUser } from '../src/domain/permissions';
+import { can, canAccessDepartment, canActOnEmployee, isDeptLead, isViewer, managerActsOn, type Capability, type SessionUser } from '../src/domain/permissions';
 import {
   absenceStart,
   checkAbsenceThreshold,
@@ -154,6 +154,9 @@ export function createServices(db: Db, clock: Clock) {
     if (can(actor, cap) && canAccessDepartment(actor, department)) return;
     const manager = actor.employeeId ? await repo.employee(db, actor.employeeId) : undefined;
     const target = await repo.employee(db, employeeId);
+    // i manager (sola lettura) decidono soltanto per gli impiegati d'ufficio
+    if (target && managerActsOn(actor, target)) return;
+    if (isViewer(actor.role)) throw forbidden('Sola lettura: i manager possono intervenire solo sugli impiegati d’ufficio.');
     if (manager && target && roleManages(await repo.jobRoles(db), manager.role, target.role)) return;
     throw forbidden('Il lavoratore non rientra nel tuo perimetro: lo gestisce il suo responsabile o l’ufficio HR.');
   };
@@ -472,12 +475,11 @@ export function createServices(db: Db, clock: Clock) {
 
     async decideOvertime(actor: SessionUser, key: string, decision: 'Approvato' | 'Rifiutato'): Promise<ServiceResult<{ key: string; status: OvertimeDecision }>> {
       return await transaction(db, async () => {
-        requireCap(actor, 'overtime.decide');
         const prev = await repo.overtimeDecisionHours(db, key);
         const prevStatus = prev?.status ?? 'In attesa';
         const entry = detectOvertime(await repo.employees(db), await repo.attendance(db), await repo.shifts(db), await repo.overtimeDecisions(db)).find((o) => o.key === key);
         if (!entry) throw notFound('Straordinario');
-        requireDepartment(actor, entry.department);
+        await requireDecider(actor, 'overtime.decide', entry.employeeId, entry.department);
         requireNotSelf(actor, entry.employeeId);
         if (prevStatus === decision) throw new AppError(409, `Straordinario già ${decision.toLowerCase()}`);
         const employee = await getEmployee(entry.employeeId);

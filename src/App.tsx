@@ -241,7 +241,7 @@ function UserMenu({ name, role, onPassword, onBiometric, onLogout, onReset }: { 
     <div className="relative">
       <button type="button" data-testid="user-menu" aria-haspopup="menu" aria-expanded={open} onClick={(e) => { e.stopPropagation(); setOpen((o) => !o); }} className="flex items-center gap-2 rounded-lg px-2 py-1 text-left hover:bg-slate-100 dark:hover:bg-slate-800">
         <span className="hidden max-w-[10rem] truncate text-sm font-medium sm:inline">{name}</span>
-        <Badge tone={role === 'HR' ? 'violet' : role === 'Caporeparto' ? 'blue' : role === 'Capoturno' ? 'amber' : 'slate'}>{role}</Badge>
+        <Badge tone={role === 'HR' ? 'violet' : role === 'Manager' ? 'green' : role === 'Caporeparto' ? 'blue' : role === 'Capoturno' ? 'amber' : 'slate'}>{role}</Badge>
         <span aria-hidden className="text-xs text-slate-400">▾</span>
       </button>
       {open && (

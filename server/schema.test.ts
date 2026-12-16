@@ -1,14 +1,20 @@
 // Gli schemi SQLite (MIGRATIONS) e PostgreSQL (PG_MIGRATIONS) devono restare uguali:
 // una nuova migrazione va scritta per entrambi i motori.
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createRequire } from 'node:module';
 import { PGlite } from '@electric-sql/pglite';
 import { describe, expect, it } from 'vitest';
 import { buildSeed } from '../src/domain/seed';
 import { addDays } from '../src/lib/dates';
-import { openDatabase, PG_MIGRATIONS, seedDatabase, type Db } from './db';
+import { MIGRATIONS, openDatabase, PG_MIGRATIONS, repo, seedDatabase, type Db, type UserRecord } from './db';
 import { createPgDb, describeUrl, migratePg, parseDbUrl, toPgParams, type PgConnection } from './pg';
 import { openPglite } from './pglite';
 import { supabaseMigrationFiles } from './supabase-sql';
+
+// node:sqlite si carica con require (come in db.ts): il bundler dei test non lo risolve
+const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
 
 /** PGlite senza schema, per applicare a mano i file SQL di Supabase */
 async function rawPglite(): Promise<{ pg: PGlite; db: Db }> {
@@ -84,6 +90,51 @@ describe('schema dei database', { timeout: 120_000 }, () => {
     }
     expect(decodeURIComponent(parseDbUrl('postgres://u:a@b#c/d%e' + host).password)).toBe('a@b#c/d%e');
     expect(describeUrl('postgresql://postgres.abc:Prova?123!' + host)).toBe('postgres://postgres.abc@aws-0-eu-west-3.pooler.supabase.com:5432/postgres');
+  });
+
+  it('ruolo Manager accettato in entrambi i motori, un ruolo sconosciuto no; SQLite v15→v16 conserva sessioni e dispositivi', async () => {
+    const user = (id: string, role: string) => ({ id, username: id, displayName: id, passwordHash: 'x', role, active: true, createdAt: '2026-12-16T00:00:00Z' }) as UserRecord;
+    const lite = openDatabase(':memory:');
+    const pg = await openPglite();
+    try {
+      for (const db of [lite, pg]) {
+        await repo.insertUser(db, user('m1', 'MANAGER'));
+        expect((await repo.user(db, 'm1'))?.role).toBe('MANAGER');
+        await expect(repo.insertUser(db, user('x1', 'CAPO'))).rejects.toThrow();
+      }
+      // la migrazione PostgreSQL v5 si può ripetere senza errori e lascia un solo vincolo sui ruoli
+      await pg.exec(PG_MIGRATIONS[4] as string);
+      const checks = await pg.all<{ conname: string }>("SELECT conname FROM pg_constraint WHERE conrelid = 'users'::regclass AND contype = 'c' AND pg_get_constraintdef(oid) LIKE '%''HR''%'");
+      expect(checks.map((c) => c.conname)).toEqual(['users_role_check_v5']);
+    } finally {
+      await lite.close();
+      await pg.close();
+    }
+
+    // database SQLite fermo alla v15, con un accesso, una sessione e un dispositivo biometrico
+    const dir = mkdtempSync(join(tmpdir(), 'wsp-v16-'));
+    const path = join(dir, 'old.db');
+    try {
+      const raw = new DatabaseSync(path);
+      raw.exec('PRAGMA foreign_keys = ON;');
+      for (let v = 0; v < 15; v++) raw.exec(MIGRATIONS[v] as string);
+      raw.exec('PRAGMA user_version = 15');
+      raw.exec(`INSERT INTO users (id, username, display_name, password_hash, role, created_at) VALUES ('u1', 'hr', 'HR', 'x', 'HR', '2026-12-16')`);
+      raw.exec(`INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES ('t1', 'u1', '2026-12-16', '2027-01-16')`);
+      raw.exec(`INSERT INTO biometric_credentials (id, user_id, public_key, created_at) VALUES ('b1', 'u1', 'k', '2026-12-16')`);
+      raw.close();
+      const db = openDatabase(path);
+      try {
+        expect(await db.get<{ n: number }>('SELECT COUNT(*) AS n FROM sessions')).toEqual({ n: 1 });
+        expect(await db.get<{ n: number }>('SELECT COUNT(*) AS n FROM biometric_credentials')).toEqual({ n: 1 });
+        await repo.insertUser(db, user('m2', 'MANAGER'));
+        expect((await repo.user(db, 'm2'))?.role).toBe('MANAGER');
+      } finally {
+        await db.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('i file SQL di supabase/migrations sono aggiornati (npm run db:sql)', () => {

@@ -7,7 +7,7 @@
 import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
 import type { Request, Response } from 'express';
 import type { Snapshot } from '../src/domain/api';
-import { canAccessDepartment, isDeptLead, type SessionUser } from '../src/domain/permissions';
+import { canAccessDepartment, isDeptLead, isViewer, type SessionUser } from '../src/domain/permissions';
 import { departmentAbsenteeism, departmentCalendar } from '../src/domain/rules';
 import { managedEmployees } from '../src/domain/hierarchy';
 import { addDays, addMonths } from '../src/lib/dates';
@@ -168,6 +168,7 @@ export async function seedDemoUsers(db: Db, now: Date): Promise<DemoAccount[]> {
     accounts.push({ username: u.username, role: u.role, displayName: u.displayName, detail });
   };
   await add({ id: 'u-hr-admin', username: 'hr.admin', displayName: 'Ufficio HR', role: 'HR' }, 'Accesso completo');
+  for (const m of MANAGER_ACCOUNTS) await add({ ...m, role: 'MANAGER' }, 'Sola lettura · impiegati d’ufficio');
   for (const d of await repo.departments(db)) {
     await add({ id: `u-capo-${DEPT_SLUG[d.id]}`, username: `capo.${DEPT_SLUG[d.id]}`, displayName: d.lead, role: 'CAPOREPARTO', department: d.id }, d.id);
     await add({ id: `u-capoturno-${DEPT_SLUG[d.id]}`, username: `capoturno.${DEPT_SLUG[d.id]}`, displayName: SHIFT_LEADS[d.id], role: 'CAPOTURNO', department: d.id }, d.id);
@@ -177,6 +178,31 @@ export async function seedDemoUsers(db: Db, now: Date): Promise<DemoAccount[]> {
   // i capi sono anche lavoratori (indiretti): scheda nel listone e codice dipendente
   await linkAllLeads(db, createdAt);
   return accounts;
+}
+
+/** Account dei manager: vedono tutto in sola lettura e decidono solo per gli impiegati d'ufficio */
+export const MANAGER_ACCOUNTS = [
+  { id: 'u-manager-plant', username: 'plant.manager', displayName: 'Plant Manager', phone: '+393490000101', email: 'plant.manager@workshift.example' },
+  { id: 'u-manager-quality', username: 'quality.manager', displayName: 'Quality Manager', phone: '+393490000102', email: 'quality.manager@workshift.example' },
+  { id: 'u-manager-production', username: 'production.manager', displayName: 'Production Manager', phone: '+393490000103', email: 'production.manager@workshift.example' },
+  { id: 'u-manager-logistics', username: 'logistics.manager', displayName: 'Logistics Manager', phone: '+393490000104', email: 'logistics.manager@workshift.example' },
+  { id: 'u-manager-project', username: 'project.manager', displayName: 'Project Manager', phone: '+393490000105', email: 'project.manager@workshift.example' },
+] as const;
+
+/**
+ * Solo demo: aggiunge gli account dei manager mancanti a un database già avviato (es. Supabase),
+ * con la password demo condivisa. Restituisce quanti ne ha creati.
+ */
+export async function ensureManagerAccounts(db: Db, now: Date): Promise<number> {
+  let n = 0;
+  let hash: string | undefined;
+  for (const m of MANAGER_ACCOUNTS) {
+    if (await repo.userByUsername(db, m.username)) continue;
+    hash ??= hashPassword(DEMO_PASSWORD);
+    await repo.insertUser(db, { ...m, role: 'MANAGER', passwordHash: hash, active: true, createdAt: now.toISOString(), onboardedAt: now.toISOString() });
+    n++;
+  }
+  return n;
 }
 
 /**
@@ -206,7 +232,7 @@ export const demoAccountList = async (db: Db): Promise<DemoAccount[]> =>
       username: u.username,
       role: u.role,
       displayName: u.displayName,
-      detail: u.role === 'HR' ? 'Accesso completo' : isDeptLead(u.role) ? (u.department ?? '') : u.displayName,
+      detail: u.role === 'HR' ? 'Accesso completo' : isViewer(u.role) ? 'Sola lettura · impiegati d’ufficio' : isDeptLead(u.role) ? (u.department ?? '') : u.displayName,
     }));
 
 /** Crea l'amministratore HR iniziale (installazioni reali, database vuoto) */
@@ -241,7 +267,8 @@ export function scopeSnapshot(data: AppData, version: number, user: SessionUser,
     data.departments.map((d) => [d.id, departmentCalendar(d.id, data.employees, data.requests, from, to, today)]),
   ) as Snapshot['stats']['calendar'];
 
-  if (user.role === 'HR') return { version, ...data, notifications, stats: { absenteeism, calendar } };
+  // HR e manager vedono tutto (i manager in sola lettura: lo impongono i servizi)
+  if (user.role === 'HR' || isViewer(user.role)) return { version, ...data, notifications, stats: { absenteeism, calendar } };
 
   const team = new Set(managedEmployees(data.jobRoles, data.employees, user.employeeId).map((e) => e.id));
   const visible = (e: Employee) =>

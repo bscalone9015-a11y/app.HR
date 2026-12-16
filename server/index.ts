@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { buildSeed, SEED_DEPARTMENTS } from '../src/domain/seed';
 import { toISODate } from '../src/lib/dates';
 import { createApp } from './app';
-import { createInitialAdmin, seedDemoUsers } from './auth';
+import { createInitialAdmin, ensureManagerAccounts, seedDemoUsers } from './auth';
 import { openDatabase, repo, seedDatabase, seedDepartments, type Db } from './db';
 import { describeUrl, openPostgres } from './pg';
 
@@ -56,6 +56,12 @@ if ((await repo.userCount(db)) === 0) {
     console.error('[auth] nessun utente: imposta ADMIN_USERNAME e ADMIN_PASSWORD per creare il primo account HR');
     process.exit(1);
   }
+}
+
+// Demo: account dei manager (Plant, Quality, Production, Logistics, Project) anche sui database già avviati
+if (demo) {
+  const added = await db.transaction(() => ensureManagerAccounts(db, now));
+  if (added) console.log(`[auth] creati ${added} account manager in sola lettura (es. plant.manager, password demo)`);
 }
 
 // Timbrature demo di ogni giorno. Con Supabase le registra il database stesso ogni 10 minuti (pg_cron),

@@ -20,6 +20,7 @@ import {
   scopeSnapshot,
   seedDemoUsers,
   completeDemoAccounts,
+  ensureManagerAccounts,
   sessionUser,
   toSessionUser,
   verifyPassword,
@@ -121,6 +122,8 @@ export async function startDemoServer() {
   const now = clock();
   if (await repo.isEmpty(db)) await seedDatabase(db, buildSeed(toISODate(now)));
   if (await repo.userCount(db) === 0) await seedDemoUsers(db, now);
+  // dati demo salvati prima dei manager: aggiunge i loro account
+  await ensureManagerAccounts(db, now);
   // account demo salvati: il questionario non si ripropone (anche per i dati delle versioni precedenti)
   await transaction(db, async () => {
     await completeDemoAccounts(db, now);
