@@ -54,6 +54,7 @@ Riporta davvero l'app alla v1.12.0: il codice torna com'era, con un nuovo commit
 <!-- tabella:inizio -->
 | Versione | Data | Titolo | Parole chiave | Branch |
 |---|---|---|---|---|
+| [v1.25.0](#v1250) | 2026-12-16 | Icona dell'app per App Store, Play Store e versione web | `icona-app` | `feature/icona-app` |
 | [v1.24.1](#v1241) | 2026-12-16 | Ogni account registrato va su Supabase | `account-supabase` | `feature/account-supabase` |
 | [v1.24.0](#v1240) | 2026-12-16 | Versione ufficiale vergine con account IT, codifica di macchine con totem e tornelli, demo separata | `versione-ufficiale` | `feature/versione-ufficiale` |
 | [v1.23.0](#v1230) | 2026-12-16 | Manager in sola lettura, pagine dei reparti in Gestione reparto, riquadri per ritardi e straordinari | `manager-reparti` | `feature/manager-reparti` |
@@ -93,6 +94,16 @@ Riporta davvero l'app alla v1.12.0: il codice torna com'era, con un nuovo commit
 ## Dettagli
 
 <!-- dettagli -->
+
+### v1.25.0
+
+**Icona dell'app per App Store, Play Store e versione web** · 2026-12-16
+
+- Parole chiave: `icona-app`
+- Branch: `feature/icona-app`
+- Modifiche:
+  - nuovo(icona-app): icona di WorkShift Pro (orologio con turno e spunta) per iOS, Android, avvio e versione web, generata da npm run icona
+- Tornare a questa versione: `npm run ripristina -- v1.25.0`
 
 ### v1.24.1
 
