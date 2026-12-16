@@ -54,6 +54,7 @@ Riporta davvero l'app alla v1.12.0: il codice torna com'era, con un nuovo commit
 <!-- tabella:inizio -->
 | Versione | Data | Titolo | Parole chiave | Branch |
 |---|---|---|---|---|
+| [v1.23.0](#v1230) | 2026-12-16 | Manager in sola lettura, pagine dei reparti in Gestione reparto, riquadri per ritardi e straordinari | `manager-reparti` | `feature/manager-reparti` |
 | [v1.22.0](#v1220) | 2026-12-14 | Home con il profilo, La mia area e Gestione reparto nella barra, richieste in riquadri, titoli in evidenza | `home-profilo` | `feature/home-profilo` |
 | [v1.21.0](#v1210) | 2026-12-14 | Mansioni con gerarchia dei permessi, barra in basso con QR lavoratore e luminosità costante | `gerarchia-mansioni` | `feature/gerarchia-mansioni` |
 | [v1.20.0](#v1200) | 2026-12-14 | Registrazione dei nuovi lavoratori, mansioni e ruoli affidati dall'HR | `registrazione-lavoratori` | `feature/registrazione-lavoratori` |
@@ -90,6 +91,17 @@ Riporta davvero l'app alla v1.12.0: il codice torna com'era, con un nuovo commit
 ## Dettagli
 
 <!-- dettagli -->
+
+### v1.23.0
+
+**Manager in sola lettura, pagine dei reparti in Gestione reparto, riquadri per ritardi e straordinari** · 2026-12-16
+
+- Parole chiave: `manager-reparti`
+- Branch: `feature/manager-reparti`
+- Modifiche:
+  - nuovo(manager-reparti): ruolo Manager in sola lettura con decisioni solo sugli impiegati d'ufficio e account dei cinque manager
+  - migliora(manager-reparti): riquadri per ritardi e straordinari, Gestione reparto con le pagine dei reparti, sola visione per i manager
+- Tornare a questa versione: `npm run ripristina -- v1.23.0`
 
 ### v1.22.0
 
