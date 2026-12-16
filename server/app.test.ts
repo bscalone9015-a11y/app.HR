@@ -1104,6 +1104,24 @@ describe('versione ufficiale vergine: account IT e dispositivi', () => {
     expect((await it.call('PATCH', `/users/${hrId}`, { role: 'CAPOTURNO', department: 'WELDING LINE' })).status).toBe(403);
   });
 
+  it('ogni account registrato è scritto nel database: configurazione IT, IT → HR, registrazione del lavoratore, HR → caporeparto', async () => {
+    const it = await setupIt();
+    const p = (n: number) => `+3933300009${n}`;
+    expect((await it.call('POST', '/users', { role: 'HR', firstName: 'Anna', lastName: 'Rossi', phone: p(2), email: 'hr@prova.test', username: 'prova.hr', password: 'prova-hr-1' })).status).toBe(201);
+    const reg = await anon().call<RegisterResponse>('POST', '/auth/register', { firstName: 'Ugo', lastName: 'Operaio', phone: p(3), email: 'op@prova.test', department: 'WELDING LINE', password: 'prova-op-1' });
+    expect(reg.status).toBe(201);
+    const hr = await as('prova.hr', 'prova-hr-1');
+    expect((await hr.call('POST', '/users', { role: 'CAPOREPARTO', department: 'WELDING LINE', firstName: 'Carlo', lastName: 'Capo', phone: p(4), email: 'capo@prova.test', username: 'prova.capo', password: 'prova-capo-1' })).status).toBe(201);
+    // lettura diretta della tabella, come la vede Supabase
+    const rows = await db.all<{ username: string; role: string; email: string; employee_id: string | null }>('SELECT username, role, email, employee_id FROM users ORDER BY username');
+    expect(rows.map((r) => `${r.username}:${r.role}`)).toEqual(['it.admin:IT', reg.body.user.username + ':DIPENDENTE', 'prova.capo:CAPOREPARTO', 'prova.hr:HR'].sort());
+    const worker = rows.find((r) => r.role === 'DIPENDENTE')!;
+    expect(await db.get<{ department: string }>('SELECT department FROM employees WHERE id = ?', worker.employee_id)).toEqual({ department: 'WELDING LINE' });
+    // con gli account appena creati si entra davvero
+    await as('prova.capo', 'prova-capo-1');
+    await as(reg.body.user.username, 'prova-op-1');
+  });
+
   it('demo: account IT e impianto di esempio (una macchina con totem per postazione, due tornelli)', async () => {
     const { ensureDemoDevices } = await import('./auth');
     await db.transaction(() => ensureDemoDevices(db, NOW));

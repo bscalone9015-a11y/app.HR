@@ -30,7 +30,8 @@
     "ios": "npm run sync && expo run:ios",
     "eas-build-post-install": "node scripts/sync-demo.mjs",
     "typecheck": "tsc --noEmit",
-    "doctor": "expo-doctor"
+    "doctor": "expo-doctor",
+    "eas-build-pre-install": "node scripts/check-server-url.mjs"
   },
   "private": true
 }

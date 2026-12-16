@@ -19,10 +19,18 @@ const production = process.env.NODE_ENV === 'production';
 // Modalità demo: dati e account di prova (password condivisa). Disattivata di default in produzione.
 const demo = process.env.DEMO_MODE ? process.env.DEMO_MODE === 'true' : !production;
 
-/** Supabase (PostgreSQL) con DATABASE_URL, altrimenti il file SQLite locale */
+/**
+ * Supabase (PostgreSQL) con DATABASE_URL, altrimenti il file SQLite locale. La versione ufficiale
+ * registra ogni account su Supabase: senza DATABASE_URL non parte (niente account finiti per sbaglio
+ * in un file sul computer), a meno di ALLOW_LOCAL_DB=1 per un'installazione voluta su SQLite.
+ */
 async function open(): Promise<{ db: Db; label: string }> {
   const url = process.env.DATABASE_URL?.trim();
   if (url) return { db: await openPostgres(url), label: describeUrl(url) };
+  if (!demo && process.env.ALLOW_LOCAL_DB !== '1') {
+    console.error('[db] versione ufficiale senza DATABASE_URL: gli account non finirebbero su Supabase. Imposta DATABASE_URL in .env (o ALLOW_LOCAL_DB=1 per usare apposta un file SQLite).');
+    process.exit(1);
+  }
   const path = resolve(process.env.DATABASE_PATH || 'data/workshift.db');
   return { db: openDatabase(path), label: path };
 }

@@ -33,6 +33,11 @@ const url = `http://${ip}:${port}`;
 
 const envFile = `${root}.env`;
 const hasDb = !demo && existsSync(envFile) && /^\s*DATABASE_URL\s*=\s*\S/m.test(readFileSync(envFile, 'utf8'));
+if (!demo && !hasDb) {
+  console.error('✖ Versione ufficiale: manca DATABASE_URL in .env, gli account non verrebbero salvati su Supabase.');
+  console.error('  Per provare senza Supabase usa la demo: npm run server:demo');
+  process.exit(1);
+}
 console.log(demo ? '• DEMO: file SQLite data/demo.db con dati e account di prova (password demo1234)' : hasDb ? '• Versione ufficiale · database: Supabase (DATABASE_URL in .env)' : '• Versione ufficiale · database: file SQLite locale (nessun DATABASE_URL in .env)');
 
 // mobile/.env: EXPO_PUBLIC_SERVER_URL letto da Expo all'avvio di Metro
