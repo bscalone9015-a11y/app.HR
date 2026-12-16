@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { cx } from './ui/primitives';
 
-export type DockIcon = 'home' | 'calendar' | 'clock' | 'user' | 'users' | 'check' | 'key' | 'badge' | 'grid' | 'factory';
+export type DockIcon = 'home' | 'calendar' | 'clock' | 'user' | 'users' | 'check' | 'key' | 'badge' | 'grid' | 'factory' | 'chart';
 
 export interface DockItem {
   /** Pagina da aprire (null = home) */
@@ -57,6 +57,7 @@ const PATHS: Record<DockIcon, ReactNode> = {
       <rect x="13.5" y="13.5" width="7.5" height="7.5" rx="2" />
     </>
   ),
+  chart: <path d="M4 20V10M10 20V4M16 20v-7M21 20H3" />,
   factory: (
     <>
       <path d="M3 21V10l5 3V10l5 3V10l5 3V4h3v17z" />

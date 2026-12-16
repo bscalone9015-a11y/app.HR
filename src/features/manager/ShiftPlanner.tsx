@@ -2,7 +2,8 @@ import { useState } from 'react';
 import { SHIFT_STYLE, SHIFTS } from '../../domain/constants';
 import { SHIFT_CODES, WEEK_DAYS, type DepartmentId, type ShiftCode, type WeekDay } from '../../domain/types';
 import { useApp } from '../../store/appStore';
-import { Button, Card, cx, EmptyState, Field, inputCls, Modal, TableWrap, td, th } from '../../components/ui/primitives';
+import { useActorRights } from '../../components/WorkerBox';
+import { Badge, Button, Card, cx, EmptyState, Field, inputCls, Modal, TableWrap, td, th } from '../../components/ui/primitives';
 
 interface Slot { employeeId: string; day: WeekDay; code: ShiftCode }
 
@@ -13,7 +14,9 @@ export function ShiftPlanner({ deptId }: { deptId: DepartmentId }) {
   const roster = employees.filter((e) => e.department === deptId);
   const [slot, setSlot] = useState<Slot | null>(null);
 
-  const open = (employeeId: string, day: WeekDay) => setSlot({ employeeId, day, code: shifts[employeeId]?.[day] ?? 'R' });
+  // manager: vedono i turni ma non li modificano
+  const { readOnly } = useActorRights();
+  const open = (employeeId: string, day: WeekDay) => !readOnly && setSlot({ employeeId, day, code: shifts[employeeId]?.[day] ?? 'R' });
   const save = () => {
     if (!slot) return;
     setShift(slot.employeeId, slot.day, slot.code);
@@ -23,8 +26,8 @@ export function ShiftPlanner({ deptId }: { deptId: DepartmentId }) {
   return (
     <Card
       title="Pianificazione turni settimanale"
-      subtitle="Clicca una cella per assegnare o modificare il turno"
-      actions={<Button size="sm" onClick={() => roster[0] && open(roster[0].id, 'Lun')} disabled={!roster.length}>+ Assegna turno</Button>}
+      subtitle={readOnly ? 'Sola visione' : 'Clicca una cella per assegnare o modificare il turno'}
+      actions={readOnly ? <Badge tone="amber">Sola visione</Badge> : <Button size="sm" onClick={() => roster[0] && open(roster[0].id, 'Lun')} disabled={!roster.length}>+ Assegna turno</Button>}
     >
       {roster.length === 0 ? (
         <EmptyState>Nessun lavoratore nel reparto.</EmptyState>
@@ -42,7 +45,7 @@ export function ShiftPlanner({ deptId }: { deptId: DepartmentId }) {
                     const code = plan[d];
                     return (
                       <td key={d} className="px-1 py-1.5 text-center">
-                        <button type="button" onClick={() => open(e.id, d)} aria-label={`${e.name} ${d}: ${code ? SHIFTS[code].label : 'non assegnato'}`} className={cx('h-9 w-10 rounded-lg text-sm font-bold ring-1 ring-inset transition hover:scale-105', code ? SHIFT_STYLE[code] : 'bg-white text-slate-300 ring-dashed ring-slate-300')}>
+                        <button type="button" disabled={readOnly} onClick={() => open(e.id, d)} aria-label={`${e.name} ${d}: ${code ? SHIFTS[code].label : 'non assegnato'}`} className={cx('h-9 w-10 rounded-lg text-sm font-bold ring-1 ring-inset transition hover:scale-105', code ? SHIFT_STYLE[code] : 'bg-white text-slate-300 ring-dashed ring-slate-300')}>
                           {code ?? '+'}
                         </button>
                       </td>

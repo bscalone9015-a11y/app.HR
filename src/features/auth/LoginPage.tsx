@@ -115,7 +115,7 @@ export function LoginPage() {
             <p className="mb-3 text-xs text-slate-500">
               Password per tutti: <code className="rounded bg-slate-100 px-1 py-0.5 dark:bg-slate-800">{config.demoPassword}</code>. Tocca un account per compilare il form.
             </p>
-            {(['HR', 'CAPOREPARTO', 'CAPOTURNO', 'DIPENDENTE'] as const).map((role) => {
+            {(['HR', 'MANAGER', 'CAPOREPARTO', 'CAPOTURNO', 'DIPENDENTE'] as const).map((role) => {
               const list = byRole(role);
               if (!list.length) return null;
               const shown = role === 'DIPENDENTE' ? list.slice(0, 4) : list;

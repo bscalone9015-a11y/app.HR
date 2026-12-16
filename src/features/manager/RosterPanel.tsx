@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { SessionUser } from '../../domain/permissions';
+import { isViewer, type SessionUser } from '../../domain/permissions';
 import type { Department, Employee } from '../../domain/types';
 import { absentEmployeeIds, liveStationOf, maxAbsentFor } from '../../domain/rules';
 import { useApp } from '../../store/appStore';
@@ -20,6 +20,8 @@ export function RosterPanel({ department, user }: { department: Department; user
   const absent = absentEmployeeIds(department.id, employees, requests, today);
   const filtered = roster.filter((e) => `${e.name} ${e.code} ${e.role} ${e.station}`.toLowerCase().includes(q.toLowerCase()));
 
+  // manager: sola visione del listone (nessuna scheda da aprire, nessun nuovo lavoratore)
+  const readOnly = isViewer(user.role);
   const openNew = () => { setEditing(null); setModalOpen(true); };
   const openEdit = (e: Employee) => { setEditing(e); setModalOpen(true); };
 
@@ -27,7 +29,7 @@ export function RosterPanel({ department, user }: { department: Department; user
     <Card
       title={`Listone reparto — ${department.id}`}
       subtitle={`${roster.length} operatori · max ${maxAbsentFor(roster.length)} assenti al giorno · oggi ${absent.size} assenti`}
-      actions={<Button onClick={openNew} data-testid="add-worker">+ Nuovo lavoratore</Button>}
+      actions={readOnly ? <Badge tone="amber">Sola visione</Badge> : <Button onClick={openNew} data-testid="add-worker">+ Nuovo lavoratore</Button>}
     >
       <p className="mb-2 text-xs text-slate-500">Tocca il nome di un lavoratore per aprire la sua scheda con dati personali e contatti.</p>
       <input className={`${inputCls} mb-3 sm:max-w-xs`} placeholder="Cerca nome, matricola, postazione…" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Cerca lavoratore" />
@@ -41,7 +43,7 @@ export function RosterPanel({ department, user }: { department: Department; user
               <tr key={e.id}>
                 <td className={`${td} font-mono text-xs`}>{e.code}</td>
                 <td className={`${td} font-medium`}>
-                  <button type="button" data-testid={`worker-${e.id}`} onClick={() => openEdit(e)} className="font-medium text-brand-700 underline decoration-brand-300 underline-offset-2 hover:decoration-brand-700 dark:text-sky-300">{e.name}</button>
+                  {readOnly ? <span className="font-medium">{e.name}</span> : <button type="button" data-testid={`worker-${e.id}`} onClick={() => openEdit(e)} className="font-medium text-brand-700 underline decoration-brand-300 underline-offset-2 hover:decoration-brand-700 dark:text-sky-300">{e.name}</button>}
                   {e.indirect && <Badge tone="violet" className="ml-2">Indiretto · solo tornello</Badge>}
                   {absent.has(e.id) && e.status !== 'Malattia' && e.status !== 'Assente / Permesso' && <Badge tone="amber" className="ml-2">assenza prog.</Badge>}
                   <LiveMachine station={liveStationOf(e.id, attendance, today)} last={e.station} />

@@ -1,50 +1,75 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import type { DepartmentId } from '../../domain/types';
 import { detectOvertime } from '../../domain/rules';
 import { useApp } from '../../store/appStore';
-import { Button, Card, EmptyState, StatusBadge, TableWrap, td, th } from '../../components/ui/primitives';
+import { Badge, Button, EmptyState, StatusBadge } from '../../components/ui/primitives';
+import { byWorker, Decision, Detail, SectionTitle, useActorRights, ViewOnly, WorkerBox, WorkerItem } from '../../components/WorkerBox';
 import { formatDate } from '../../lib/dates';
 import { OVERTIME_TOLERANCE_MIN } from '../../domain/constants';
 
+/**
+ * Straordinari extra-orario: un riquadro per ogni lavoratore, con le uscite oltre turno una sotto
+ * l'altra e Approva/Rifiuta sotto ciascuna. Una decisione si può ribaltare (le ore si stornano).
+ */
 export function OvertimePanel({ deptId }: { deptId: DepartmentId }) {
   const employees = useApp((s) => s.employees);
   const attendance = useApp((s) => s.attendance);
   const shifts = useApp((s) => s.shifts);
   const decisions = useApp((s) => s.overtimeDecisions);
   const decide = useApp((s) => s.decideOvertime);
+  const { readOnly, canActOn } = useActorRights();
+  const [showAll, setShowAll] = useState(false);
   const entries = useMemo(
     () => detectOvertime(employees, attendance, shifts, decisions).filter((o) => o.department === deptId),
     [employees, attendance, shifts, decisions, deptId],
   );
-  const nameOf = (id: string) => employees.find((e) => e.id === id)?.name ?? id;
+  const pending = entries.filter((o) => o.status === 'In attesa');
+  const shown = showAll ? entries : pending;
+  const worker = (id: string) => employees.find((e) => e.id === id);
 
   return (
-    <Card title="Straordinari extra-orario" subtitle={`Uscite al tornello oltre ${OVERTIME_TOLERANCE_MIN} minuti dalla fine del turno pianificato`}>
-      {entries.length === 0 ? (
-        <EmptyState>Nessuna timbratura fuori fascia rilevata.</EmptyState>
+    <div className="space-y-4" data-testid="overtime-panel">
+      <SectionTitle
+        actions={
+          <>
+            {readOnly && <Badge tone="amber">Manager: decidi solo per l’ufficio</Badge>}
+            <Button variant="ghost" size="sm" onClick={() => setShowAll((v) => !v)} data-testid="overtime-show-all">{showAll ? 'Solo in attesa' : 'Mostra tutti'}</Button>
+          </>
+        }
+      >
+        Straordinari extra-orario ({pending.length} in attesa)
+      </SectionTitle>
+      <p className="text-sm text-slate-500">Uscite al tornello oltre {OVERTIME_TOLERANCE_MIN} minuti dalla fine del turno pianificato.</p>
+      {shown.length === 0 ? (
+        <EmptyState>{showAll ? 'Nessuna timbratura fuori fascia rilevata.' : 'Nessuno straordinario in attesa.'}</EmptyState>
       ) : (
-        <TableWrap>
-          <thead><tr><th className={th}>Lavoratore</th><th className={th}>Data</th><th className={th}>Turno Pianificato</th><th className={th}>Timbratura Effettiva</th><th className={th}>Ore Extra Rilevate</th><th className={th}>Stato</th><th className={th} /></tr></thead>
-          <tbody className="divide-y divide-slate-100 dark:divide-slate-800" data-testid="overtime">
-            {entries.map((o) => (
-              <tr key={o.key}>
-                <td className={td}>{nameOf(o.employeeId)}</td>
-                <td className={td}>{formatDate(o.date)}</td>
-                <td className={td}>{o.plannedShift}</td>
-                <td className={`${td} font-mono`}>{o.actualPunch}</td>
-                <td className={`${td} font-semibold tabular-nums`}>+{o.extraHours.toLocaleString('it-IT')} h</td>
-                <td className={td}><StatusBadge status={o.status} /></td>
-                <td className={`${td} text-right`}>
-                  <div className="flex justify-end gap-1.5">
-                    <Button size="sm" variant="success" disabled={o.status === 'Approvato'} onClick={() => decide(o.key, 'Approvato')} data-testid="approve-overtime">Approva</Button>
-                    <Button size="sm" variant="danger" disabled={o.status === 'Rifiutato'} onClick={() => decide(o.key, 'Rifiutato')}>Rifiuta</Button>
-                  </div>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </TableWrap>
+        <div className="space-y-3" data-testid="overtime">
+          {byWorker(shown, (o) => o.employeeId).map(([id, list]) => (
+            <WorkerBox key={id} employee={worker(id)} fallbackName={id} count={list.length}>
+              {list.map((o) => (
+                <WorkerItem key={o.key} title={`+${o.extraHours.toLocaleString('it-IT')} h extra`} status={<StatusBadge status={o.status} />} testId="overtime-item">
+                  <dl className="space-y-1.5">
+                    <Detail label="Data">{formatDate(o.date)}</Detail>
+                    <Detail label="Turno pianificato">{o.plannedShift}</Detail>
+                    <Detail label="Timbratura effettiva" mono>{o.actualPunch}</Detail>
+                  </dl>
+                  {canActOn(worker(o.employeeId)) ? (
+                    <Decision
+                      testId="overtime"
+                      approveDisabled={o.status === 'Approvato'}
+                      rejectDisabled={o.status === 'Rifiutato'}
+                      onApprove={() => decide(o.key, 'Approvato')}
+                      onReject={() => decide(o.key, 'Rifiutato')}
+                    />
+                  ) : (
+                    <ViewOnly>Sola visione: i manager decidono solo per gli impiegati d’ufficio</ViewOnly>
+                  )}
+                </WorkerItem>
+              ))}
+            </WorkerBox>
+          ))}
+        </div>
       )}
-    </Card>
+    </div>
   );
 }

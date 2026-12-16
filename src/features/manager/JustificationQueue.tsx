@@ -6,6 +6,7 @@ import { JUSTIFICATION_REASONS, type DepartmentId, type JustificationReason, typ
 import { addDays, formatDate, toISODate } from '../../lib/dates';
 import { useNow } from '../../lib/useNow';
 import { useApp } from '../../store/appStore';
+import { byWorker, Detail, useActorRights, ViewOnly, WorkerBox, WorkerItem } from '../../components/WorkerBox';
 
 /** Giorni consultabili all'indietro */
 const DAYS_BACK = 14;
@@ -53,6 +54,7 @@ export function JustificationQueue({ deptId }: { deptId: DepartmentId }) {
   const todo = shown.filter((i) => i.status === 'Da giustificare').length;
 
   const attendance = useApp((s) => s.attendance);
+  const { canActOn } = useActorRights();
   const submitJustification = useApp((s) => s.submitJustification);
   const [target, setTarget] = useState<ShiftIssue | null>(null);
   const [reason, setReason] = useState<JustificationReason>('Ritardo trasporti / traffico');
@@ -114,24 +116,26 @@ export function JustificationQueue({ deptId }: { deptId: DepartmentId }) {
       {shown.length === 0 ? (
         <EmptyState>Nessuna anomalia {code === 'ALL' ? 'in questo giorno' : 'in questo turno'}.</EmptyState>
       ) : (
-        <ul className="divide-y divide-slate-100 dark:divide-slate-800" data-testid="queue-list">
-          {shown.map((i) => (
-            <li key={i.key} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 py-2.5" data-testid="queue-item">
-              <span className={cx('rounded-md px-1.5 py-0.5 text-xs font-semibold ring-1', SHIFT_STYLE[i.code])}>{i.code}</span>
-              <span className="min-w-0 flex-1 basis-0">
-                <span className="block truncate text-sm font-medium">{i.employee.name}</span>
-                <span className="block text-xs text-slate-500">{i.employee.code} · {i.detail}</span>
-              </span>
-              <span className="flex w-full flex-wrap items-center gap-1.5 pl-8 sm:w-auto sm:pl-0">
-                <Badge tone={TONE[i.kind]}>{i.kind}</Badge>
-                {i.status === 'Giustificativa in attesa' ? <Badge tone="violet">Giustificativa da decidere</Badge> : <Badge>Attende giustificativa</Badge>}
-                {i.kind === 'Ritardo' && i.status === 'Da giustificare' && (
-                  <Button size="sm" onClick={() => { setTarget(i); setReason('Ritardo trasporti / traffico'); setNotes(''); }} data-testid="justify-late">Giustifica ritardo</Button>
-                )}
-              </span>
-            </li>
+        // un riquadro per lavoratore: anomalie una sotto l'altra, comando a tutta larghezza
+        <div className="space-y-3" data-testid="queue-list">
+          {byWorker(shown, (i) => i.employee.id).map(([id, list]) => (
+            <WorkerBox key={id} employee={list[0]!.employee} count={list.length}>
+              {list.map((i) => (
+                <WorkerItem key={i.key} title={<Badge tone={TONE[i.kind]}>{i.kind}</Badge>} status={<span className={cx('rounded-md px-1.5 py-0.5 text-xs font-semibold ring-1', SHIFT_STYLE[i.code])}>{SHIFTS[i.code].label}</span>} testId="queue-item">
+                  <dl className="space-y-1.5">
+                    <Detail label="Dettaglio">{i.detail}</Detail>
+                    <Detail label="Stato">{i.status === 'Giustificativa in attesa' ? 'Giustificativa da decidere' : 'Attende giustificativa'}</Detail>
+                  </dl>
+                  {i.kind === 'Ritardo' && i.status === 'Da giustificare' && (canActOn(i.employee) ? (
+                    <Button className="mt-3 w-full justify-center py-2.5" onClick={() => { setTarget(i); setReason('Ritardo trasporti / traffico'); setNotes(''); }} data-testid="justify-late">Giustifica ritardo</Button>
+                  ) : (
+                    <ViewOnly>Sola visione: i manager intervengono solo sugli impiegati d’ufficio</ViewOnly>
+                  ))}
+                </WorkerItem>
+              ))}
+            </WorkerBox>
           ))}
-        </ul>
+        </div>
       )}
       <p className="mt-3 text-xs text-slate-500">Aggiornato alle {now.toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' })} · le giustificative inviate si decidono in Permessi & Giustificative.</p>
 
