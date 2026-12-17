@@ -4,6 +4,7 @@ import { Badge, Button, Card, cx } from './components/ui/primitives';
 import { can, isViewer, ROLE_LABEL, type SessionUser } from './domain/permissions';
 import { BiometricOffer, BiometricSettings } from './features/auth/BiometricSettings';
 import { ChangePasswordModal } from './features/auth/ChangePasswordModal';
+import { DeleteAccountModal, PrivacyModal } from './features/auth/AccountLegal';
 import { LoginPage } from './features/auth/LoginPage';
 import { NotificationBell } from './features/notifications/NotificationBell';
 import { AREA_PAGE, EmployeeView, isPersonalPage } from './features/employee/EmployeeView';
@@ -16,6 +17,7 @@ import { OnboardingWizard } from './features/onboarding/OnboardingWizard';
 import { BottomDock, type DockItem } from './components/BottomDock';
 import { managedEmployees } from './domain/hierarchy';
 import { useApp } from './store/appStore';
+import { AppLogo } from './components/AppLogo';
 
 type View = 'manage' | 'employee';
 
@@ -23,7 +25,7 @@ function Splash({ children }: { children: React.ReactNode }) {
   return (
     <div className="flex min-h-screen items-center justify-center bg-slate-50 p-6 dark:bg-slate-950 dark:text-slate-100">
       <div className="max-w-sm text-center">
-        <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-brand-600 text-xl font-bold text-white">W</div>
+        <AppLogo className="mx-auto mb-4 h-12 w-12" />
         {children}
       </div>
     </div>
@@ -68,6 +70,8 @@ function Workspace() {
   const [viewAs, setViewAs] = useState('');
   const [pwdOpen, setPwdOpen] = useState(false);
   const [bioOpen, setBioOpen] = useState(false);
+  const [privacyOpen, setPrivacyOpen] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
   const [page, go] = usePage();
   const jobRoles = useApp((s) => s.jobRoles);
   const requests = useApp((s) => s.requests);
@@ -167,7 +171,7 @@ function Workspace() {
       <header className="sticky top-0 z-30 border-b border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3">
           <div className="flex items-center gap-2">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-brand-600 font-bold text-white">W</div>
+            <AppLogo className="h-9 w-9" />
             <div className="leading-tight">
               <p className="font-semibold">WorkShift Pro</p>
               <p className="text-[11px] text-slate-500">{user.role === 'IT' ? 'Impianto e accessi' : user.department ?? (isHr ? 'Tutti i reparti' : isViewer(user.role) ? 'Tutti i reparti · sola visione' : 'Area personale')}</p>
@@ -198,6 +202,8 @@ function Workspace() {
               role={ROLE_LABEL[user.role]}
               onPassword={() => setPwdOpen(true)}
               onBiometric={() => setBioOpen(true)}
+              onPrivacy={() => setPrivacyOpen(true)}
+              onDeleteAccount={demo ? undefined : () => setDeleteOpen(true)}
               onLogout={() => void logout()}
               onReset={demo && can(user, 'demo.reset') ? () => window.confirm('Ripristinare i dati demo? Tutte le modifiche salvate andranno perse.') && void resetDemo() : undefined}
             />
@@ -220,6 +226,8 @@ function Workspace() {
       <BottomDock items={dockItems} center={dockCenter} page={dockPage} onOpen={go} />
       <ChangePasswordModal open={pwdOpen} onClose={() => setPwdOpen(false)} />
       <BiometricSettings open={bioOpen} onClose={() => setBioOpen(false)} />
+      <PrivacyModal open={privacyOpen} onClose={() => setPrivacyOpen(false)} />
+      <DeleteAccountModal open={deleteOpen} onClose={() => setDeleteOpen(false)} />
     </div>
   );
 }
@@ -255,7 +263,7 @@ function AccountHome({ user }: { user: SessionUser }) {
   );
 }
 
-function UserMenu({ name, role, onPassword, onBiometric, onLogout, onReset }: { name: string; role: string; onPassword: () => void; onBiometric: () => void; onLogout: () => void; onReset?: () => void }) {
+function UserMenu({ name, role, onPassword, onBiometric, onPrivacy, onDeleteAccount, onLogout, onReset }: { name: string; role: string; onPassword: () => void; onBiometric: () => void; onPrivacy: () => void; onDeleteAccount?: () => void; onLogout: () => void; onReset?: () => void }) {
   const [open, setOpen] = useState(false);
   useEffect(() => {
     if (!open) return;
@@ -275,8 +283,10 @@ function UserMenu({ name, role, onPassword, onBiometric, onLogout, onReset }: { 
           <p className="truncate px-3 py-2 text-xs text-slate-500 sm:hidden">{name}</p>
           <button role="menuitem" type="button" onClick={onPassword} className="block w-full px-3 py-2 text-left hover:bg-slate-50 dark:hover:bg-slate-800">Cambia password</button>
           <button role="menuitem" type="button" data-testid="menu-biometric" onClick={onBiometric} className="block w-full px-3 py-2 text-left hover:bg-slate-50 dark:hover:bg-slate-800">{biometricName()}</button>
+          <button role="menuitem" type="button" data-testid="menu-privacy" onClick={onPrivacy} className="block w-full px-3 py-2 text-left hover:bg-slate-50 dark:hover:bg-slate-800">Privacy</button>
           {onReset && <button role="menuitem" type="button" onClick={onReset} className="block w-full px-3 py-2 text-left hover:bg-slate-50 dark:hover:bg-slate-800">Reset dati demo</button>}
           <button role="menuitem" type="button" data-testid="logout" onClick={onLogout} className="block w-full px-3 py-2 text-left text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40">Esci</button>
+          {onDeleteAccount && <button role="menuitem" type="button" data-testid="menu-delete-account" onClick={onDeleteAccount} className="block w-full border-t border-slate-100 px-3 py-2 text-left text-xs text-slate-500 hover:bg-rose-50 hover:text-rose-700 dark:border-slate-800 dark:hover:bg-rose-950/40">Elimina account</button>}
         </div>
       )}
     </div>

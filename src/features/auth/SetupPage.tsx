@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { PhoneAnswer, QuestionFlow, Summary, TextAnswer, type Question } from '../../components/QuestionFlow';
 import { EMAIL_ERROR, isValidEmail, isValidPhone, joinName, PHONE_ERROR } from '../../domain/contacts';
 import { useApp } from '../../store/appStore';
+import { AppLogo } from '../../components/AppLogo';
 
 const USERNAME = /^[a-z0-9._-]{3,40}$/;
 
@@ -109,7 +110,7 @@ export function SetupPage() {
     <div className="min-h-screen bg-slate-50 px-4 py-6 dark:bg-slate-950 dark:text-slate-100" data-testid="setup">
       <div className="mx-auto max-w-lg">
         <header className="mb-6 flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-brand-600 text-lg font-bold text-white">W</div>
+          <AppLogo className="h-10 w-10" />
           <div>
             <h1 className="font-semibold leading-tight">Configurazione iniziale</h1>
             <p className="text-xs text-slate-500">Nessun account ancora: crea l’account IT</p>

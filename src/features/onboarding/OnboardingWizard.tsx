@@ -7,6 +7,7 @@ import { EMAIL_ERROR, isValidEmail, isValidPhone, joinName, PHONE_ERROR, splitNa
 import { isDeptLead, ROLE_LABEL, type SessionUser } from '../../domain/permissions';
 import type { Department, DepartmentId } from '../../domain/types';
 import { useApp } from '../../store/appStore';
+import { AppLogo } from '../../components/AppLogo';
 
 /**
  * Questionario del primo accesso, una domanda alla volta: nome, cognome, cellulare, e-mail
@@ -163,7 +164,7 @@ export function OnboardingWizard({ user }: { user: SessionUser }) {
       <div className="mx-auto max-w-lg">
         <header className="mb-6 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-brand-600 text-lg font-bold text-white">W</div>
+            <AppLogo className="h-10 w-10" />
             <div>
               <h1 className="font-semibold leading-tight">Benvenuto in WorkShift Pro</h1>
               <p className="text-xs text-slate-500">Primo accesso · {ROLE_LABEL[user.role]} · ci vuole un minuto</p>

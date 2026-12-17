@@ -103,6 +103,8 @@ const app = await createApp({
   watchDatabase: postgres,
   // registrazione dei nuovi lavoratori dalla schermata di accesso (REGISTRATION=0 la chiude)
   registration: process.env.REGISTRATION !== '0',
+  // dietro il proxy di Render (o simili) TRUST_PROXY=1: i limiti di tentativi contano l'IP vero
+  trustProxy: Number(process.env.TRUST_PROXY) || undefined,
 });
 const server = app.listen(port, () => {
   console.log(`[server] WorkShift Pro su http://localhost:${port} — db: ${label} — TZ ${process.env.TZ}${demo ? ' — MODALITÀ DEMO' : ''}`);

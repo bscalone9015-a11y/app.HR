@@ -51,6 +51,9 @@ export function UsersPanel() {
   };
 
   return (
+    <div className="space-y-4">
+    <RegistrationRequests onApproved={() => void load()} />
+    <CompanyCodeCard />
     <Card
       title="Utenti & Accessi"
       subtitle={users ? `${users.length} account · ${withoutAccount.length} lavoratori senza accesso` : 'Caricamento…'}
@@ -114,6 +117,61 @@ export function UsersPanel() {
       <ResetPasswordModal user={resetFor} onClose={() => setResetFor(null)} />
       <EditUserModal user={editFor} isMe={editFor?.id === me?.id} onClose={() => setEditFor(null)} onSaved={() => void load()} />
       <DeleteUserModal user={deleteFor} onClose={() => setDeleteFor(null)} onDeleted={() => void load()} />
+    </Card>
+    </div>
+  );
+}
+
+/** HR: lavoratori che si sono registrati dall'app e aspettano l'approvazione per entrare nel listone */
+function RegistrationRequests({ onApproved }: { onApproved: () => void }) {
+  const requests = useApp((s) => s.registrationRequests);
+  const run = useApp((s) => s.run);
+  const [busy, setBusy] = useState<string | null>(null);
+  if (!requests?.length) return null;
+  const act = async (id: string, approve: boolean) => {
+    setBusy(id);
+    const ok = await run(() => (approve ? api.approveRegistration(id) : api.rejectRegistration(id)));
+    setBusy(null);
+    if (ok && approve) onApproved();
+  };
+  return (
+    <Card title="Registrazioni da approvare" subtitle={`${requests.length} ${requests.length === 1 ? 'lavoratore aspetta' : 'lavoratori aspettano'} il tuo ok per entrare nel listone`}>
+      <ul className="divide-y divide-slate-100 dark:divide-slate-800" data-testid="registration-requests">
+        {requests.map((r) => (
+          <li key={r.id} className="flex flex-wrap items-center justify-between gap-3 py-2.5">
+            <div className="min-w-0">
+              <p className="font-medium">{joinName(r.firstName, r.lastName)} <Badge tone="blue" className="ml-1">{r.department}</Badge></p>
+              <p className="text-xs text-slate-500">{r.email} · {r.phone} · {formatDateTime(r.createdAt)}</p>
+            </div>
+            <div className="flex gap-1.5">
+              <Button size="sm" variant="success" disabled={busy === r.id} onClick={() => void act(r.id, true)} data-testid={`approve-registration-${r.email}`}>Approva</Button>
+              <Button size="sm" variant="danger" disabled={busy === r.id} onClick={() => window.confirm(`Rifiutare la registrazione di ${joinName(r.firstName, r.lastName)}?`) && void act(r.id, false)}>Rifiuta</Button>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </Card>
+  );
+}
+
+/** HR e IT: codice aziendale da dare ai lavoratori per registrarsi dall'app */
+function CompanyCodeCard() {
+  const code = useApp((s) => s.companyCode);
+  const run = useApp((s) => s.run);
+  if (!code) return null;
+  const copy = () => void navigator.clipboard?.writeText(code).then(() => toast.success('Codice copiato', code), () => undefined);
+  const regenerate = () => {
+    if (window.confirm('Creare un nuovo codice aziendale? Il codice attuale smetterà di funzionare per le nuove registrazioni (gli account esistenti non cambiano).'))
+      void run(() => api.regenerateCompanyCode());
+  };
+  return (
+    <Card title="Codice aziendale" subtitle="Dallo ai nuovi lavoratori: serve per registrarsi dall'app">
+      <div className="flex flex-wrap items-center gap-3">
+        <span className="rounded-xl bg-slate-100 px-4 py-2 font-mono text-xl font-semibold tracking-widest dark:bg-slate-800" data-testid="company-code">{code}</span>
+        <Button size="sm" variant="secondary" onClick={copy}>Copia</Button>
+        <Button size="sm" variant="secondary" onClick={regenerate} data-testid="regenerate-company-code">Nuovo codice</Button>
+      </div>
+      <p className="mt-2 text-xs text-slate-500">Chi si registra con il codice resta in attesa finché l'ufficio HR non approva la richiesta.</p>
     </Card>
   );
 }

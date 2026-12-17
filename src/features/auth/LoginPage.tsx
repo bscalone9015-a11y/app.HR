@@ -6,6 +6,7 @@ import { useApp } from '../../store/appStore';
 import { Badge, Button, Field, inputCls } from '../../components/ui/primitives';
 import { RegisterPage } from './RegisterPage';
 import { SetupPage } from './SetupPage';
+import { AppLogo } from '../../components/AppLogo';
 
 const ROLE_HINT: Record<Role, string> = {
   DIPENDENTE: 'Profilo, richieste e turni personali',
@@ -67,7 +68,7 @@ export function LoginPage() {
     <div className="flex min-h-screen flex-col items-center justify-center bg-slate-50 px-4 py-10 dark:bg-slate-950 dark:text-slate-100">
       <div className="w-full max-w-sm">
         <div className="mb-6 flex items-center gap-3">
-          <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-brand-600 text-lg font-bold text-white">W</div>
+          <AppLogo className="h-11 w-11" />
           <div>
             <h1 className="text-lg font-semibold">WorkShift Pro</h1>
             <p className="text-sm text-slate-500">Accedi con le tue credenziali aziendali</p>

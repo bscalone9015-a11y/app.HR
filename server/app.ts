@@ -8,7 +8,8 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { z } from 'zod';
-import type { AuthConfig, MeResponse, MutationResponse, RegisterResponse, Snapshot } from '../src/domain/api';
+import type { AuthConfig, MeResponse, MutationResponse, PendingRegistrationResponse, RegisterResponse, Snapshot } from '../src/domain/api';
+import { companyFromEnv, deleteAccountPage, privacyPage } from './pages';
 import { buildPayrollCsv, buildPayrollJson } from '../src/domain/export';
 import { can, type Capability, type SessionUser } from '../src/domain/permissions';
 import { computeHrKpis } from '../src/domain/rules';
@@ -60,6 +61,7 @@ import {
   setupSchema,
   deviceSchema,
   deviceUpdateSchema,
+  deleteAccountSchema,
 } from './schemas';
 import { AppError, createServices, type Clock, type ServiceResult } from './services';
 import { simulateShifts } from './simulator';
@@ -84,6 +86,8 @@ export interface AppOptions {
   watchDatabase?: boolean;
   /** Registrazione dei nuovi lavoratori dalla schermata di accesso (default: aperta) */
   registration?: boolean;
+  /** Proxy davanti al server (es. Render: 1) per leggere l'IP vero di chi si collega */
+  trustProxy?: number;
   /** Limite delle registrazioni per indirizzo (iniettabile nei test) */
   registerLimiter?: LoginLimiter;
 }
@@ -109,7 +113,7 @@ function catchAsync(app: express.Express) {
   }
 }
 
-export async function createApp({ db, clock = () => new Date(), demo = false, staticDir, limiter = new LoginLimiter(), reminderIntervalMs = 0, simulate = false, watchDatabase = false, registration = true, registerLimiter = new LoginLimiter(10, 60 * 60 * 1000) }: AppOptions) {
+export async function createApp({ db, clock = () => new Date(), demo = false, staticDir, limiter = new LoginLimiter(), reminderIntervalMs = 0, simulate = false, watchDatabase = false, registration = true, registerLimiter = new LoginLimiter(10, 60 * 60 * 1000), trustProxy }: AppOptions) {
   const services = createServices(db, clock);
   // capi creati con versioni precedenti: scheda lavoratore indiretta (codice dipendente, tornello)
   await transaction(db, async () => await linkAllLeads(db, clock().toISOString()));
@@ -163,7 +167,9 @@ export async function createApp({ db, clock = () => new Date(), demo = false, st
   app.locals.runReminders = runReminders;
 
   app.disable('x-powered-by');
-  app.set('trust proxy', 'loopback');
+  // dietro un proxy (Render, Fly…) l'IP del visitatore arriva in X-Forwarded-For: serve ai limiti di tentativi
+  app.set('trust proxy', trustProxy ? trustProxy : 'loopback');
+  const company = companyFromEnv();
   app.use(express.json({ limit: '100kb' }));
 
   // ---------------------------------------------------------------- sicurezza di base
@@ -217,7 +223,9 @@ export async function createApp({ db, clock = () => new Date(), demo = false, st
     const signup = registration ? { registration, departments: (await repo.departments(db)).map((d) => d.id) } : { registration };
     // versione ufficiale appena installata: nessun account, la schermata di accesso chiede di creare l'account IT
     const setup = !demo && (await repo.userCount(db)) === 0;
-    const body: AuthConfig = demo ? { demo, demoPassword: DEMO_PASSWORD, demoAccounts: await demoAccountList(db), ...signup } : { demo, ...signup, ...(setup ? { setup } : {}) };
+    const body: AuthConfig = demo
+      ? { demo, demoPassword: DEMO_PASSWORD, demoAccounts: await demoAccountList(db), ...signup }
+      : { demo, ...signup, ...(registration ? { approval: true } : {}), ...(setup ? { setup } : {}), ...(company ? { company } : {}) };
     res.json(body);
   });
 
@@ -243,7 +251,10 @@ export async function createApp({ db, clock = () => new Date(), demo = false, st
     res.status(201).json(body);
   });
 
-  /** Nuovo lavoratore: crea account e scheda nel listone del reparto scelto, poi entra subito */
+  /**
+   * Nuovo lavoratore. Demo: crea account e scheda nel listone del reparto scelto ed entra subito.
+   * Versione ufficiale: serve il codice aziendale e la richiesta aspetta l'approvazione dell'ufficio HR.
+   */
   app.post('/api/auth/register', async (req, res) => {
     if (!registration) throw new AppError(403, 'Registrazione chiusa', "Chiedi all'ufficio HR di crearti l'accesso.");
     if (!demo && (await repo.userCount(db)) === 0) throw new AppError(409, 'App non ancora configurata', "L'ufficio IT deve completare la configurazione iniziale.");
@@ -257,13 +268,21 @@ export async function createApp({ db, clock = () => new Date(), demo = false, st
     registerLimiter.fail(key, now.getTime());
     const parsed = registerSchema.safeParse(req.body ?? {});
     if (!parsed.success) throw new AppError(400, 'Dati non validi', firstIssue(parsed.error));
+    if (!demo) {
+      const out = await services.requestRegistration(parsed.data);
+      version++;
+      broadcast();
+      const body: PendingRegistrationResponse = { pending: true, notice: out.notice! };
+      res.status(202).json(body);
+      return;
+    }
     const out = await services.registerWorker(parsed.data);
     const user = out.result as UserRecord;
     const session = await transaction(db, async () => await createSession(db, user.id, now));
     version++;
     broadcast();
     setSessionCookie(req, res, session.token, session.expires);
-    const body: RegisterResponse = { user: toSessionUser(user), notice: out.notice };
+    const body: RegisterResponse = { user: toSessionUser(user), notice: out.notice! };
     res.status(201).json(body);
   });
 
@@ -282,6 +301,8 @@ export async function createApp({ db, clock = () => new Date(), demo = false, st
     const ok = user ? verifyPassword(password, user.passwordHash) : burnPasswordCheck(password);
     if (!user || !ok || !user.active) {
       limiter.fail(key, now.getTime());
+      if (!user && (await services.pendingRegistration(username, password)))
+        throw new AppError(403, 'Registrazione in attesa', "L'ufficio HR non ha ancora approvato la tua richiesta: riprova più tardi.");
       await repo.audit(db, 'auth.login_failed', { username }, now.toISOString(), user?.id);
       // stesso messaggio per utente inesistente, password errata o account disattivato
       throw new AppError(401, 'Credenziali non valide', 'Nome utente o password errati.');
@@ -328,6 +349,18 @@ export async function createApp({ db, clock = () => new Date(), demo = false, st
   });
   app.post('/api/auth/biometric/register', mutation(biometricRegisterSchema, (b, a, req) => services.registerBiometric(a, b, req.get('host') ?? ''), 201));
   app.delete('/api/auth/biometric', mutation(z.object({}), (_b, a) => services.removeBiometric(a)));
+
+  /** Elimina il proprio account (App Store e Play Store lo chiedono a ogni app con registrazione) */
+  app.post('/api/auth/delete-account', async (req, res) => {
+    if (demo) throw new AppError(409, 'Non disponibile nella demo', 'Nella demo gli account di prova non si eliminano: usa «Reset dati demo».');
+    const parsed = deleteAccountSchema.safeParse(req.body ?? {});
+    if (!parsed.success) throw new AppError(400, 'Dati non validi', firstIssue(parsed.error));
+    const out = await services.deleteOwnAccount(actorOf(res), parsed.data);
+    clearSessionCookie(req, res);
+    version++;
+    broadcast();
+    res.json({ ok: true, notice: out.notice });
+  });
 
   app.post('/api/auth/logout', async (req, res) => {
     const token = readSessionToken(req);
@@ -421,6 +454,10 @@ export async function createApp({ db, clock = () => new Date(), demo = false, st
   app.post('/api/devices', mutation(deviceSchema, (b, a) => services.addDevice(a, b), 201));
   app.patch('/api/devices/:id', mutation(deviceUpdateSchema, (b, a, req) => services.updateDevice(a, param(req, 'id'), b)));
   app.delete('/api/devices/:id', mutation(emptySchema, (_b, a, req) => services.removeDevice(a, param(req, 'id'))));
+  // registrazioni da approvare (HR) e codice aziendale (HR e IT)
+  app.post('/api/registrations/:id/approve', mutation(emptySchema, (_b, a, req) => services.approveRegistration(a, param(req, 'id'))));
+  app.delete('/api/registrations/:id', mutation(emptySchema, (_b, a, req) => services.rejectRegistration(a, param(req, 'id'))));
+  app.post('/api/company-code', mutation(emptySchema, (_b, a) => services.regenerateCompanyCode(a)));
   app.post('/api/job-roles', mutation(jobRoleSchema, (b, a) => services.addJobRole(a, b), 201));
   app.patch('/api/job-roles/:name', mutation(jobRoleManagerSchema, (b, a, req) => services.setJobRoleManager(a, param(req, 'name'), b)));
   app.delete('/api/job-roles/:name', mutation(emptySchema, (_b, a, req) => services.removeJobRole(a, param(req, 'name'))));
@@ -457,6 +494,10 @@ export async function createApp({ db, clock = () => new Date(), demo = false, st
   });
 
   // ---------------------------------------------------------------- client (produzione)
+  // ---------------------------------------------------------------- pagine pubbliche per gli store
+  app.get(['/privacy', '/privacy.html'], (_req, res) => res.type('html').send(privacyPage(company)));
+  app.get(['/elimina-account', '/delete-account'], (_req, res) => res.type('html').send(deleteAccountPage(company)));
+
   if (staticDir && existsSync(staticDir)) {
     app.use(express.static(staticDir, { index: false, maxAge: '1h' }));
     app.get('*', (_req, res) => res.sendFile(join(staticDir, 'index.html')));

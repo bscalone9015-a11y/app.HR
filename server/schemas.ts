@@ -159,7 +159,12 @@ export const registerSchema = z.object({
   email,
   department: z.enum(DEPARTMENT_IDS, { errorMap: () => ({ message: 'Seleziona il reparto' }) }),
   password,
+  /** Versione ufficiale: codice aziendale dato dall'ufficio HR */
+  companyCode: z.string().trim().max(40).optional(),
 });
+
+/** Eliminazione del proprio account: conferma con la password attuale */
+export const deleteAccountSchema = z.object({ password: z.string().min(1, 'Inserisci la password').max(200) });
 
 // ------------------------------------------------------------------ configurazione iniziale e dispositivi (IT)
 export const setupSchema = z.object({ firstName: personName('Nome'), lastName: personName('Cognome'), phone, email, username, password });

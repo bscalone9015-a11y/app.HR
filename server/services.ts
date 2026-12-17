@@ -3,7 +3,7 @@
 // Ogni operazione riceve l'utente che la esegue (actor), verifica permessi e
 // perimetro, gira in una transazione SQLite e riusa le regole pure di src/domain.
 // ---------------------------------------------------------------------------
-import { randomUUID } from 'node:crypto';
+import { randomInt, randomUUID } from 'node:crypto';
 import { BALANCE_FOR_LEAVE, HOURLY_LEAVES, JOB_ROLE_PENDING, REMINDER_MINUTES, SHIFTS } from '../src/domain/constants';
 import { can, canAccessDepartment, canActOnEmployee, isDeptLead, isViewer, manageableRoles, managerActsOn, ROLE_LABEL, type Capability, type Role, type SessionUser } from '../src/domain/permissions';
 import { DIRECTION_LABEL, type Device } from '../src/domain/devices';
@@ -28,6 +28,7 @@ import type {
   BiometricRegisterOptions,
   ChangePasswordInput,
   CreateUserInput,
+  DeleteAccountInput,
   DeleteUserInput,
   DepartmentRolesInput,
   EmployeeInput,
@@ -55,7 +56,15 @@ import { createsCycle, roleManages } from '../src/domain/hierarchy';
 import { hashPassword, toSessionUser, verifyPassword } from './auth';
 import { linkLeadEmployee, nextEmployeeCodeIn, PAYROLL_DEFAULTS } from './leads';
 import { BiometricError, ChallengeStore, toB64url, verifyAssertion, verifyRegistration } from './biometric';
-import { repo, transaction, type Db, type UserRecord } from './db';
+import { COMPANY_CODE_KEY, repo, transaction, type Db, type RegistrationRecord, type UserRecord } from './db';
+
+/** Codice aziendale: 8 caratteri senza quelli che si confondono (0/O, 1/I/L), es. "K7QM-4XPA" */
+const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+export const newCompanyCode = () => {
+  const c = Array.from({ length: 8 }, () => CODE_ALPHABET[randomInt(CODE_ALPHABET.length)]).join('');
+  return `${c.slice(0, 4)}-${c.slice(4)}`;
+};
+const sameCode = (a: string, b: string) => a.toUpperCase().replace(/[^A-Z0-9]/g, '') === b.toUpperCase().replace(/[^A-Z0-9]/g, '');
 
 export type Clock = () => Date;
 
@@ -199,6 +208,62 @@ export function createServices(db: Db, clock: Clock) {
       throw new AppError(409, 'Email già registrata', "Esiste già un account con questa email: accedi con i tuoi dati o rivolgiti all'ufficio HR.");
     if (contacts.phone && others.some((u) => u.phone === contacts.phone))
       throw new AppError(409, 'Telefono già registrato', "Esiste già un account con questo numero di telefono: accedi con i tuoi dati o rivolgiti all'ufficio HR.");
+    // anche chi aspetta l'approvazione HR occupa email e telefono
+    const pending = await repo.registrationRequests(db);
+    if (contacts.email && pending.some((r) => r.email.toLowerCase() === contacts.email!.toLowerCase()))
+      throw new AppError(409, 'Registrazione già inviata', "Con questa email c'è già una richiesta in attesa: l'ufficio HR deve approvarla.");
+    if (contacts.phone && pending.some((r) => r.phone === contacts.phone))
+      throw new AppError(409, 'Registrazione già inviata', "Con questo numero c'è già una richiesta in attesa: l'ufficio HR deve approvarla.");
+  };
+  /** Codice aziendale della versione ufficiale (creato alla prima richiesta) */
+  const companyCode = async () => {
+    const known = await repo.setting(db, COMPANY_CODE_KEY);
+    if (known) return known;
+    const code = newCompanyCode();
+    await repo.setSetting(db, COMPANY_CODE_KEY, code);
+    return code;
+  };
+
+  /** Crea l'account e la scheda nel listone di un nuovo lavoratore (dentro una transazione) */
+  const createWorker = async (input: Omit<RegistrationRecord, 'id' | 'createdAt'>) => {
+    const dept = await repo.department(db, input.department);
+    if (!dept) throw notFound('Reparto');
+    const now = nowIso();
+    const displayName = joinName(input.firstName, input.lastName);
+    const code = await nextEmployeeCode();
+    const employee: Employee = {
+      id: code.toLowerCase(),
+      code,
+      name: displayName,
+      department: dept.id,
+      role: JOB_ROLE_PENDING,
+      station: '',
+      certs: [],
+      status: 'In Servizio',
+      ...PAYROLL_DEFAULTS,
+      phone: input.phone,
+      email: input.email,
+      onboardedAt: now,
+    };
+    await writeEmployee(employee);
+    const username = code.toLowerCase();
+    if (await repo.userByUsername(db, username)) throw new AppError(409, 'Nome utente già in uso', username);
+    const user: UserRecord = {
+      id: `u-${randomUUID()}`,
+      username,
+      displayName,
+      passwordHash: input.passwordHash,
+      role: 'DIPENDENTE',
+      employeeId: employee.id,
+      active: true,
+      createdAt: now,
+      phone: input.phone,
+      email: input.email,
+      // i dati li ha appena inseriti: niente questionario al primo accesso
+      onboardedAt: now,
+    };
+    await repo.insertUser(db, user);
+    return { user, employee, dept };
   };
   /** I ruoli di sicurezza devono esistere nel catalogo gestito dall'HR */
   const requireKnownSafetyRoles = async (certs: string[]) => {
@@ -796,52 +861,115 @@ export function createServices(db: Db, clock: Clock) {
     async registerWorker(input: RegisterInput): Promise<ServiceResult<UserRecord>> {
       return await transaction(db, async () => {
         await requireUniqueContacts(input);
-        const dept = await repo.department(db, input.department);
-        if (!dept) throw notFound('Reparto');
-        const now = nowIso();
-        const displayName = joinName(input.firstName, input.lastName);
-        const code = await nextEmployeeCode();
-        const employee: Employee = {
-          id: code.toLowerCase(),
-          code,
-          name: displayName,
-          department: dept.id,
-          role: JOB_ROLE_PENDING,
-          station: '',
-          certs: [],
-          status: 'In Servizio',
-          ...PAYROLL_DEFAULTS,
-          phone: input.phone,
-          email: input.email,
-          onboardedAt: now,
-        };
-        await writeEmployee(employee);
-        const username = code.toLowerCase();
-        if (await repo.userByUsername(db, username)) throw new AppError(409, 'Nome utente già in uso', username);
-        const user: UserRecord = {
-          id: `u-${randomUUID()}`,
-          username,
-          displayName,
-          passwordHash: hashPassword(input.password),
-          role: 'DIPENDENTE',
-          employeeId: employee.id,
-          active: true,
-          createdAt: now,
-          phone: input.phone,
-          email: input.email,
-          // i dati li ha appena inseriti: niente questionario al primo accesso
-          onboardedAt: now,
-        };
-        await repo.insertUser(db, user);
-        await repo.audit(db, 'user.registered', { id: user.id, username, employeeId: employee.id, department: dept.id }, now, user.id);
+        const { user, employee, dept } = await createWorker({ ...input, passwordHash: hashPassword(input.password) });
+        await repo.audit(db, 'user.registered', { id: user.id, username: user.username, employeeId: employee.id, department: dept.id }, user.createdAt, user.id);
         return {
           result: user,
           notice: {
             kind: 'success',
-            title: `Benvenuto, ${displayName}`,
-            message: `Sei nel listone ${dept.id} con matricola ${code}. Per accedere usa la matricola (${username}) o la tua email. Mansione e ruoli te li assegna l'ufficio HR.`,
+            title: `Benvenuto, ${user.displayName}`,
+            message: `Sei nel listone ${dept.id} con matricola ${employee.code}. Per accedere usa la matricola (${user.username}) o la tua email. Mansione e ruoli te li assegna l'ufficio HR.`,
           },
         };
+      });
+    },
+
+    /**
+     * Versione ufficiale (app sugli store): chi si registra deve conoscere il codice aziendale e
+     * resta in attesa finché l'ufficio HR non approva. Solo allora entra nel listone.
+     */
+    async requestRegistration(input: RegisterInput): Promise<ServiceResult> {
+      return await transaction(db, async () => {
+        if (!input.companyCode || !sameCode(input.companyCode, await companyCode()))
+          throw new AppError(403, 'Codice aziendale errato', "Controlla il codice che ti ha dato l'ufficio HR.");
+        await requireUniqueContacts(input);
+        if (!(await repo.department(db, input.department))) throw notFound('Reparto');
+        const request: RegistrationRecord = {
+          id: `reg-${randomUUID()}`,
+          firstName: input.firstName,
+          lastName: input.lastName,
+          phone: input.phone,
+          email: input.email,
+          department: input.department,
+          passwordHash: hashPassword(input.password),
+          createdAt: nowIso(),
+        };
+        await repo.insertRegistrationRequest(db, request);
+        await repo.audit(db, 'registration.requested', { id: request.id, department: request.department }, request.createdAt);
+        return {
+          notice: {
+            kind: 'success',
+            title: 'Richiesta inviata',
+            message: `L'ufficio HR deve approvarla. Poi accedi con la tua email (${input.email}) e la password che hai scelto.`,
+          },
+        };
+      });
+    },
+
+    /** Chi aspetta l'approvazione e prova ad accedere riceve un messaggio chiaro (solo con la password giusta) */
+    async pendingRegistration(login: string, password: string): Promise<boolean> {
+      const r = await repo.registrationRequestByEmail(db, login.trim());
+      return !!r && verifyPassword(password, r.passwordHash);
+    },
+
+    /** HR: approva la registrazione: nasce l'account con la matricola nel listone del reparto */
+    async approveRegistration(actor: SessionUser, id: string): Promise<ServiceResult<UserRecord>> {
+      return await transaction(db, async () => {
+        requireCap(actor, 'users.manage');
+        requireManageableRole(actor, 'DIPENDENTE');
+        const request = await repo.registrationRequestRecord(db, id);
+        if (!request) throw notFound('Richiesta di registrazione');
+        await repo.deleteRegistrationRequest(db, id);
+        await requireUniqueContacts(request);
+        const { user, employee, dept } = await createWorker(request);
+        await repo.audit(db, 'registration.approved', { id, userId: user.id, employeeId: employee.id, department: dept.id }, user.createdAt, actor.id);
+        return {
+          result: user,
+          notice: { kind: 'success', title: 'Registrazione approvata', message: `${user.displayName}: matricola ${employee.code} nel listone ${dept.id}. Ora può accedere con la sua email.` },
+        };
+      });
+    },
+
+    /** HR: rifiuta la registrazione (es. persona che non lavora in azienda): la richiesta viene cancellata */
+    async rejectRegistration(actor: SessionUser, id: string): Promise<ServiceResult> {
+      return await transaction(db, async () => {
+        requireCap(actor, 'users.manage');
+        requireManageableRole(actor, 'DIPENDENTE');
+        const request = await repo.registrationRequestRecord(db, id);
+        if (!request) throw notFound('Richiesta di registrazione');
+        await repo.deleteRegistrationRequest(db, id);
+        await repo.audit(db, 'registration.rejected', { id, department: request.department }, nowIso(), actor.id);
+        return { notice: { kind: 'info', title: 'Registrazione rifiutata', message: `${joinName(request.firstName, request.lastName)}: richiesta cancellata.` } };
+      });
+    },
+
+    /** HR o IT: nuovo codice aziendale (quello vecchio smette di funzionare, gli account restano) */
+    async regenerateCompanyCode(actor: SessionUser): Promise<ServiceResult<string>> {
+      return await transaction(db, async () => {
+        requireCap(actor, 'users.manage');
+        const code = newCompanyCode();
+        await repo.setSetting(db, COMPANY_CODE_KEY, code);
+        await repo.audit(db, 'company_code.regenerated', {}, nowIso(), actor.id);
+        return { result: code, notice: { kind: 'success', title: 'Nuovo codice aziendale', message: `${code}: il codice precedente non vale più per registrarsi.` } };
+      });
+    },
+
+    /**
+     * Ognuno può eliminare il proprio account (richiesto da App Store e Play Store): spariscono
+     * l'accesso, le sessioni e Face ID / impronta. La scheda del listone resta all'ufficio HR per gli
+     * obblighi di legge del rapporto di lavoro (presenze, buste paga), come dice l'informativa privacy.
+     */
+    async deleteOwnAccount(actor: SessionUser, input: DeleteAccountInput): Promise<ServiceResult> {
+      return await transaction(db, async () => {
+        const user = await repo.user(db, actor.id);
+        if (!user) throw notFound('Utente');
+        if (!verifyPassword(input.password, user.passwordHash)) throw new AppError(403, 'Password errata', 'Per eliminare l’account inserisci la tua password attuale.');
+        const active = (await repo.users(db)).filter((u) => u.active && u.role === user.role);
+        if ((user.role === 'HR' || user.role === 'IT') && active.length <= 1)
+          throw new AppError(409, `Sei l'unico account ${ROLE_LABEL[user.role]}`, `Prima crea un altro account ${ROLE_LABEL[user.role]} da "Utenti", poi elimina il tuo.`);
+        await repo.deleteUser(db, user.id); // sessioni e passkey vanno via a cascata
+        await repo.audit(db, 'user.self_deleted', { id: user.id, username: user.username, role: user.role, employeeId: user.employeeId }, nowIso());
+        return { notice: { kind: 'success', title: 'Account eliminato', message: 'I tuoi dati di accesso sono stati cancellati.' } };
       });
     },
 
@@ -895,6 +1023,7 @@ export function createServices(db: Db, clock: Clock) {
           onboardedAt: now,
         };
         await repo.insertUser(db, user);
+        await companyCode();
         await repo.audit(db, 'setup.completed', { id: user.id, username: user.username }, now, user.id);
         return {
           result: user,

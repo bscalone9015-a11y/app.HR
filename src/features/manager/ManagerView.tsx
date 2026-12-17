@@ -71,6 +71,7 @@ export function ManagerView({ user, page = null, onOpen, title, dockPages = [] }
 }) {
   const departments = useApp((s) => s.departments);
   const employees = useApp((s) => s.employees);
+  const registrations = useApp((s) => s.registrationRequests?.length ?? 0);
   const requests = useApp((s) => s.requests);
   const justifications = useApp((s) => s.justifications);
   const attendance = useApp((s) => s.attendance);
@@ -159,7 +160,7 @@ export function ManagerView({ user, page = null, onOpen, title, dockPages = [] }
           <PageTiles
             title="Funzioni aziendali"
             onOpen={onOpen}
-            tiles={companyTabs.map((t) => ({ id: t.id, label: t.label, icon: t.icon, desc: t.desc, testId: `tab-${t.id}`, badge: t.id === 'assignments' ? employees.filter((e) => e.role === JOB_ROLE_PENDING).length : 0 }))}
+            tiles={companyTabs.map((t) => ({ id: t.id, label: t.label, icon: t.icon, desc: t.desc, testId: `tab-${t.id}`, badge: t.id === 'assignments' ? employees.filter((e) => e.role === JOB_ROLE_PENDING).length : t.id === 'users' ? registrations : 0 }))}
           />
         )}
       </div>

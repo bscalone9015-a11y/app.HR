@@ -290,8 +290,11 @@ export function scopeSnapshot(data: AppData, version: number, user: SessionUser,
     data.departments.map((d) => [d.id, departmentCalendar(d.id, data.employees, data.requests, from, to, today)]),
   ) as Snapshot['stats']['calendar'];
 
-  // HR e manager vedono tutto (i manager in sola lettura: lo impongono i servizi)
-  if (user.role === 'HR' || isViewer(user.role)) return { version, ...data, notifications, stats: { absenteeism, calendar } };
+  // HR e manager vedono tutto (i manager in sola lettura: lo impongono i servizi);
+  // registrazioni da approvare e codice aziendale solo all'HR
+  const { registrationRequests, companyCode, ...shared } = data;
+  if (user.role === 'HR') return { version, ...shared, registrationRequests, companyCode, notifications, stats: { absenteeism, calendar } };
+  if (isViewer(user.role)) return { version, ...shared, notifications, stats: { absenteeism, calendar } };
   // IT: reparti, cataloghi e dispositivi per configurare l'impianto; nessun dato del personale
   if (user.role === 'IT')
     return {
@@ -307,6 +310,7 @@ export function scopeSnapshot(data: AppData, version: number, user: SessionUser,
       safetyRoles: data.safetyRoles,
       jobRoles: data.jobRoles,
       devices: data.devices,
+      companyCode,
       notifications,
       stats: { absenteeism, calendar },
     };

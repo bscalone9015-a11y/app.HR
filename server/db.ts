@@ -29,6 +29,7 @@ import type { SeedData } from '../src/domain/seed';
 import { CERTIFICATIONS } from '../src/domain/constants';
 import { JOB_ROLE_CATALOG, type JobRole } from '../src/domain/hierarchy';
 import type { Device } from '../src/domain/devices';
+import type { RegistrationRequest } from '../src/domain/api';
 
 /** Reparto della versione ufficiale ancora senza caporeparto */
 export const LEAD_TO_APPOINT = 'Da nominare';
@@ -62,6 +63,10 @@ export interface AppData extends SeedData {
   safetyRoles: string[];
   jobRoles: JobRole[];
   devices: Device[];
+  /** Richieste di registrazione in attesa dell'approvazione HR */
+  registrationRequests: RegistrationRequest[];
+  /** Codice aziendale da dare ai lavoratori per registrarsi (versione ufficiale) */
+  companyCode?: string;
 }
 export const MIGRATIONS: string[] = [
   // v1 — schema iniziale
@@ -449,6 +454,26 @@ export const MIGRATIONS: string[] = [
   );
   CREATE UNIQUE INDEX idx_devices_code ON devices (lower(code));
   CREATE UNIQUE INDEX idx_devices_totem ON devices (lower(totem)) WHERE totem IS NOT NULL;
+  `,
+  // v18 — pubblicazione sugli store: codice aziendale per registrarsi (impostazioni) e richieste di
+  // registrazione in attesa dell'approvazione HR (il lavoratore entra nel listone solo dopo l'ok)
+  `
+  CREATE TABLE settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
+  CREATE TABLE registration_requests (
+    id            TEXT PRIMARY KEY,
+    first_name    TEXT NOT NULL,
+    last_name     TEXT NOT NULL,
+    phone         TEXT NOT NULL,
+    email         TEXT NOT NULL,
+    department    TEXT NOT NULL REFERENCES departments(id) ON DELETE CASCADE,
+    password_hash TEXT NOT NULL,
+    created_at    TEXT NOT NULL
+  );
+  CREATE UNIQUE INDEX idx_registration_email ON registration_requests (lower(email));
+  CREATE UNIQUE INDEX idx_registration_phone ON registration_requests (phone);
   `,
 ];
 
@@ -883,6 +908,28 @@ export const PG_MIGRATIONS: string[] = [
   CREATE UNIQUE INDEX IF NOT EXISTS idx_devices_totem ON devices (lower(totem)) WHERE totem IS NOT NULL;
   ALTER TABLE devices ENABLE ROW LEVEL SECURITY;
   `,
+  // v7 — pubblicazione sugli store: codice aziendale e richieste di registrazione da approvare.
+  // Si può eseguire più volte (server e integrazione GitHub di Supabase).
+  `
+  CREATE TABLE IF NOT EXISTS settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS registration_requests (
+    id            TEXT PRIMARY KEY,
+    first_name    TEXT NOT NULL,
+    last_name     TEXT NOT NULL,
+    phone         TEXT NOT NULL,
+    email         TEXT NOT NULL,
+    department    TEXT NOT NULL REFERENCES departments(id) ON DELETE CASCADE,
+    password_hash TEXT NOT NULL,
+    created_at    TEXT NOT NULL
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_registration_email ON registration_requests (lower(email));
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_registration_phone ON registration_requests (phone);
+  ALTER TABLE settings ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE registration_requests ENABLE ROW LEVEL SECURITY;
+  `,
 ];
 
 export interface BiometricCredential {
@@ -1238,6 +1285,24 @@ export const repo = {
       d.code, d.name, d.department ?? null, d.totem ?? null, d.direction ?? null, d.active ? 1 : 0, d.id,
     ),
   deleteDevice: (db: Db, id: string) => db.run('DELETE FROM devices WHERE id = ?', id),
+
+  // -------------------------------------------------------------------------
+  // Impostazioni (codice aziendale) e richieste di registrazione da approvare
+  // -------------------------------------------------------------------------
+  setting: async (db: Db, key: string) => (await db.get<{ value: string }>('SELECT value FROM settings WHERE key = ?', key))?.value,
+  setSetting: (db: Db, key: string, value: string) =>
+    db.run('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value', key, value),
+  registrationRequests: async (db: Db) => (await db.all('SELECT * FROM registration_requests ORDER BY created_at')).map(toRegistrationRequest),
+  /** Con l'hash della password: serve solo all'approvazione e all'accesso di chi è in attesa */
+  registrationRequestRecord: (db: Db, id: string) => one(db.get('SELECT * FROM registration_requests WHERE id = ?', id), toRegistrationRecord),
+  registrationRequestByEmail: (db: Db, email: string) =>
+    one(db.get('SELECT * FROM registration_requests WHERE lower(email) = lower(?)', email), toRegistrationRecord),
+  insertRegistrationRequest: (db: Db, r: RegistrationRecord) =>
+    db.run(
+      'INSERT INTO registration_requests (id, first_name, last_name, phone, email, department, password_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      r.id, r.firstName, r.lastName, r.phone, r.email, r.department, r.passwordHash, r.createdAt,
+    ),
+  deleteRegistrationRequest: (db: Db, id: string) => db.run('DELETE FROM registration_requests WHERE id = ?', id),
   /** Le postazioni del reparto sono le sue macchine attive codificate dall'IT */
   setDepartmentStations: (db: Db, id: string, stations: string[]) => db.run('UPDATE departments SET stations = ? WHERE id = ?', JSON.stringify(stations), id),
 
@@ -1250,10 +1315,11 @@ export const repo = {
     db.exec(`DELETE FROM notifications; DELETE FROM biometric_credentials; DELETE FROM sessions; DELETE FROM users; DELETE FROM scans;
              DELETE FROM overtime_decisions; DELETE FROM shifts; DELETE FROM attendance; DELETE FROM justifications;
              DELETE FROM leave_requests; DELETE FROM employees; DELETE FROM simulated_attendance; DELETE FROM audit_log; DELETE FROM devices;
+             DELETE FROM registration_requests; DELETE FROM settings;
              UPDATE departments SET stations = '[]', lead = '${LEAD_TO_APPOINT}';`),
 
   wipe: (db: Db) =>
-    db.exec(`DELETE FROM devices; DELETE FROM notifications; DELETE FROM biometric_credentials; DELETE FROM sessions; DELETE FROM users; DELETE FROM scans; DELETE FROM overtime_decisions; DELETE FROM shifts;
+    db.exec(`DELETE FROM registration_requests; DELETE FROM settings; DELETE FROM devices; DELETE FROM notifications; DELETE FROM biometric_credentials; DELETE FROM sessions; DELETE FROM users; DELETE FROM scans; DELETE FROM overtime_decisions; DELETE FROM shifts;
              DELETE FROM attendance; DELETE FROM justifications; DELETE FROM leave_requests; DELETE FROM employees;
              DELETE FROM departments; DELETE FROM simulated_attendance; DELETE FROM safety_roles; DELETE FROM job_roles;`),
 
@@ -1388,9 +1454,28 @@ function toUser(r: Row): UserRecord {
   };
 }
 
+export const COMPANY_CODE_KEY = 'company_code';
+
+/** Richiesta di registrazione con l'hash della password (non esce mai dal server) */
+export interface RegistrationRecord extends RegistrationRequest {
+  passwordHash: string;
+}
+function toRegistrationRequest(r: Record<string, unknown>): RegistrationRequest {
+  return {
+    id: String(r.id),
+    firstName: String(r.first_name),
+    lastName: String(r.last_name),
+    phone: String(r.phone),
+    email: String(r.email),
+    department: String(r.department) as RegistrationRequest['department'],
+    createdAt: String(r.created_at),
+  };
+}
+const toRegistrationRecord = (r: Record<string, unknown>): RegistrationRecord => ({ ...toRegistrationRequest(r), passwordHash: String(r.password_hash) });
+
 /** Snapshot completo dello stato (dataset di un singolo stabilimento: poche centinaia di righe) */
 export async function loadState(db: Db): Promise<AppData> {
-  const [departments, employees, requests, justifications, attendance, shifts, overtimeDecisions, scans, safetyRoles, jobRoles, devices] = await Promise.all([
+  const [departments, employees, requests, justifications, attendance, shifts, overtimeDecisions, scans, safetyRoles, jobRoles, devices, registrationRequests, companyCode] = await Promise.all([
     repo.departments(db),
     repo.employees(db),
     repo.requests(db),
@@ -1402,8 +1487,10 @@ export async function loadState(db: Db): Promise<AppData> {
     repo.safetyRoles(db),
     repo.jobRoles(db),
     repo.devices(db),
+    repo.registrationRequests(db),
+    repo.setting(db, COMPANY_CODE_KEY),
   ]);
-  return { departments, employees, requests, justifications, attendance, shifts, overtimeDecisions, scans, safetyRoles, jobRoles, devices };
+  return { departments, employees, requests, justifications, attendance, shifts, overtimeDecisions, scans, safetyRoles, jobRoles, devices, registrationRequests, companyCode };
 }
 
 /** Popola il database con i dati demo (sostituendo quelli esistenti, account compresi) */

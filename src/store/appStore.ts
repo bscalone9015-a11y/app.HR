@@ -39,7 +39,10 @@ interface AppActions {
   bootstrap: () => Promise<void>;
   login: (username: string, password: string) => Promise<boolean>;
   /** Registrazione di un nuovo lavoratore: entra subito con la nuova matricola */
-  register: (input: RegisterInput) => Promise<boolean>;
+  /** true: dentro subito (demo) · 'pending': in attesa dell'approvazione HR · false: errore */
+  register: (input: RegisterInput) => Promise<boolean | 'pending'>;
+  /** Elimina il proprio account (conferma con la password) ed esce */
+  deleteAccount: (password: string) => Promise<boolean>;
   /** Primo avvio della versione ufficiale: crea l'account IT ed entra */
   setup: (input: SetupInput) => Promise<boolean>;
   /** Accesso con Face ID / impronta (passkey del dispositivo) */
@@ -167,11 +170,12 @@ export const useApp = create<AppState>()((set, get) => {
 
     register: async (input) => {
       try {
-        const { user, notice } = await api.register(input);
+        const res = await api.register(input);
+        notify(res.notice);
+        if ('pending' in res) return 'pending';
         // nell'app: le credenziali restano sul telefono per Face ID / impronta
-        rememberCredentials(user.username, input.password);
-        set({ ...EMPTY, auth: 'authenticated', user, status: 'loading' });
-        notify(notice);
+        rememberCredentials(res.user.username, input.password);
+        set({ ...EMPTY, auth: 'authenticated', user: res.user, status: 'loading' });
         return true;
       } catch (err) {
         notify(err instanceof ApiError ? err.notice : { kind: 'error', title: 'Registrazione non riuscita' });
@@ -225,6 +229,19 @@ export const useApp = create<AppState>()((set, get) => {
         /* la sessione locale viene comunque chiusa */
       }
       signedOut({ kind: 'info', title: 'Disconnesso' });
+    },
+
+    deleteAccount: async (password) => {
+      try {
+        const { notice } = await api.deleteAccount({ password });
+        // nell'app: via anche la password salvata per Face ID / impronta
+        if (isNativeApp()) await native.bioDisable().catch(() => null);
+        signedOut(notice);
+        return true;
+      } catch (err) {
+        notify(err instanceof ApiError ? err.notice : { kind: 'error', title: 'Eliminazione non riuscita' });
+        return false;
+      }
     },
 
     changePassword: async (currentPassword, newPassword) => {

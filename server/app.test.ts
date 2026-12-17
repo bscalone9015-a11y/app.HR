@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Server } from 'node:http';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { AuthConfig, MeResponse, MutationResponse, RegisterResponse, Snapshot, UserAccount } from '../src/domain/api';
+import type { AuthConfig, ErrorResponse, MeResponse, MutationResponse, PendingRegistrationResponse, RegisterResponse, Snapshot, UserAccount } from '../src/domain/api';
 import { JOB_ROLE_PENDING } from '../src/domain/constants';
 import type { Justification } from '../src/domain/types';
 import { p256 } from '@noble/curves/p256';
@@ -1108,18 +1108,94 @@ describe('versione ufficiale vergine: account IT e dispositivi', () => {
     const it = await setupIt();
     const p = (n: number) => `+3933300009${n}`;
     expect((await it.call('POST', '/users', { role: 'HR', firstName: 'Anna', lastName: 'Rossi', phone: p(2), email: 'hr@prova.test', username: 'prova.hr', password: 'prova-hr-1' })).status).toBe(201);
-    const reg = await anon().call<RegisterResponse>('POST', '/auth/register', { firstName: 'Ugo', lastName: 'Operaio', phone: p(3), email: 'op@prova.test', department: 'WELDING LINE', password: 'prova-op-1' });
-    expect(reg.status).toBe(201);
     const hr = await as('prova.hr', 'prova-hr-1');
+    const code = (await hr.state()).companyCode!;
+    const worker = { firstName: 'Ugo', lastName: 'Operaio', phone: p(3), email: 'op@prova.test', department: 'WELDING LINE', password: 'prova-op-1' };
+    // registrazione del lavoratore: la richiesta viene salvata e aspetta l'HR
+    const reg = await anon().call<PendingRegistrationResponse>('POST', '/auth/register', { ...worker, companyCode: code.toLowerCase().replace('-', ' ') });
+    expect(reg.status).toBe(202);
+    expect(await db.get('SELECT email, department FROM registration_requests')).toEqual({ email: 'op@prova.test', department: 'WELDING LINE' });
+    const request = (await hr.state()).registrationRequests![0]!;
+    expect((await hr.call('POST', `/registrations/${request.id}/approve`, {})).status).toBe(200);
     expect((await hr.call('POST', '/users', { role: 'CAPOREPARTO', department: 'WELDING LINE', firstName: 'Carlo', lastName: 'Capo', phone: p(4), email: 'capo@prova.test', username: 'prova.capo', password: 'prova-capo-1' })).status).toBe(201);
     // lettura diretta della tabella, come la vede Supabase
     const rows = await db.all<{ username: string; role: string; email: string; employee_id: string | null }>('SELECT username, role, email, employee_id FROM users ORDER BY username');
-    expect(rows.map((r) => `${r.username}:${r.role}`)).toEqual(['it.admin:IT', reg.body.user.username + ':DIPENDENTE', 'prova.capo:CAPOREPARTO', 'prova.hr:HR'].sort());
-    const worker = rows.find((r) => r.role === 'DIPENDENTE')!;
-    expect(await db.get<{ department: string }>('SELECT department FROM employees WHERE id = ?', worker.employee_id)).toEqual({ department: 'WELDING LINE' });
-    // con gli account appena creati si entra davvero
+    const op = rows.find((r) => r.role === 'DIPENDENTE')!;
+    expect(rows.map((r) => `${r.username}:${r.role}`)).toEqual(['it.admin:IT', op.username + ':DIPENDENTE', 'prova.capo:CAPOREPARTO', 'prova.hr:HR'].sort());
+    expect(op.email).toBe('op@prova.test');
+    expect(await db.get<{ department: string }>('SELECT department FROM employees WHERE id = ?', op.employee_id)).toEqual({ department: 'WELDING LINE' });
+    expect(await db.get('SELECT COUNT(*) AS n FROM registration_requests')).toEqual({ n: 0 });
+    // con gli account appena creati si entra davvero (il lavoratore con la sua email)
     await as('prova.capo', 'prova-capo-1');
-    await as(reg.body.user.username, 'prova-op-1');
+    await as('op@prova.test', 'prova-op-1');
+  });
+
+  it('app sugli store: senza il codice aziendale non ci si registra, e si entra solo dopo l’approvazione HR', async () => {
+    const it = await setupIt();
+    const cfg = (await anon().call<AuthConfig>('GET', '/auth/config')).body;
+    expect(cfg.approval).toBe(true);
+    const code = (await it.state()).companyCode!;
+    expect(code).toMatch(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+    const worker = { firstName: 'Lia', lastName: 'Nuova', phone: '+393330001111', email: 'lia@prova.test', department: 'QUALITA\'', password: 'password-lia-1' };
+    expect((await anon().call('POST', '/auth/register', worker)).status).toBe(403);
+    expect((await anon().call('POST', '/auth/register', { ...worker, companyCode: 'AAAA-BBBB' })).status).toBe(403);
+    expect((await anon().call('POST', '/auth/register', { ...worker, companyCode: code })).status).toBe(202);
+    // stessa email due volte: fermata
+    expect((await anon().call('POST', '/auth/register', { ...worker, phone: '+393330002222', companyCode: code })).status).toBe(409);
+    // prima dell'approvazione: messaggio chiaro solo con la password giusta
+    const early = await anon().call<ErrorResponse>('POST', '/auth/login', { username: 'lia@prova.test', password: 'password-lia-1' });
+    expect(early.status).toBe(403);
+    expect(early.body.notice.title).toBe('Registrazione in attesa');
+    expect((await anon().call('POST', '/auth/login', { username: 'lia@prova.test', password: 'sbagliata-123' })).status).toBe(401);
+    // l'IT vede il codice ma non le richieste e non può approvarle
+    const fromIt = await it.state();
+    expect(fromIt.registrationRequests).toBeUndefined();
+    const id = (await db.get<{ id: string }>('SELECT id FROM registration_requests'))!.id;
+    expect((await it.call('POST', `/registrations/${id}/approve`, {})).status).toBe(403);
+    // HR: rifiuta → la richiesta sparisce e la persona non entra
+    expect((await it.call('POST', '/users', { role: 'HR', firstName: 'Anna', lastName: 'Rossi', phone: '+393330003333', email: 'hr@prova.test', username: 'prova.hr', password: 'prova-hr-1' })).status).toBe(201);
+    const hr = await as('prova.hr', 'prova-hr-1');
+    expect((await hr.state()).registrationRequests).toHaveLength(1);
+    expect((await hr.call('DELETE', `/registrations/${id}`, {})).status).toBe(200);
+    expect((await hr.state()).registrationRequests).toHaveLength(0);
+    expect((await anon().call('POST', '/auth/login', { username: 'lia@prova.test', password: 'password-lia-1' })).status).toBe(401);
+    // nuovo codice: il vecchio non vale più
+    const renewed = await hr.call<MutationResponse<string>>('POST', '/company-code', {});
+    expect(renewed.body.result).not.toBe(code);
+    expect((await anon().call('POST', '/auth/register', { ...worker, companyCode: code })).status).toBe(403);
+    expect((await anon().call('POST', '/auth/register', { ...worker, companyCode: renewed.body.result })).status).toBe(202);
+  });
+
+  it('ognuno può eliminare il proprio account; la scheda di lavoro resta all’HR', async () => {
+    const it = await setupIt();
+    // l'unico account IT non può eliminarsi (nessuno configurerebbe più l'impianto)
+    expect((await it.call('POST', '/auth/delete-account', { password: IT.password })).status).toBe(409);
+    expect((await it.call('POST', '/users', { role: 'HR', firstName: 'Anna', lastName: 'Rossi', phone: '+393330003333', email: 'hr@prova.test', username: 'prova.hr', password: 'prova-hr-1' })).status).toBe(201);
+    const hr = await as('prova.hr', 'prova-hr-1');
+    const code = (await hr.state()).companyCode!;
+    await anon().call('POST', '/auth/register', { firstName: 'Ugo', lastName: 'Operaio', phone: '+393330004444', email: 'op@prova.test', department: 'WELDING LINE', password: 'prova-op-1', companyCode: code });
+    await hr.call('POST', `/registrations/${(await hr.state()).registrationRequests![0]!.id}/approve`, {});
+    const op = await as('op@prova.test', 'prova-op-1');
+    const employeeId = (await db.get<{ employee_id: string }>("SELECT employee_id FROM users WHERE email = 'op@prova.test'"))!.employee_id;
+    expect((await op.call('POST', '/auth/delete-account', { password: 'sbagliata-1' })).status).toBe(403);
+    const del = await op.call('POST', '/auth/delete-account', { password: 'prova-op-1' });
+    expect(del.status).toBe(200);
+    expect(await db.get("SELECT id FROM users WHERE email = 'op@prova.test'")).toBeUndefined();
+    expect(await db.get('SELECT id FROM employees WHERE id = ?', employeeId)).toEqual({ id: employeeId });
+    // la sessione non vale più e non si rientra
+    expect((await op.call('GET', '/state')).status).toBe(401);
+    expect((await anon().call('POST', '/auth/login', { username: 'op@prova.test', password: 'prova-op-1' })).status).toBe(401);
+  });
+
+  it('pagine pubbliche per gli store: informativa privacy ed eliminazione dell’account', async () => {
+    const privacy = await fetch(`${base.replace(/\/api$/, "")}/privacy`);
+    expect(privacy.status).toBe(200);
+    expect(privacy.headers.get('content-type')).toContain('text/html');
+    const html = await privacy.text();
+    expect(html).toContain('Informativa privacy');
+    expect(html).toContain('Eliminare l’account');
+    const del = await (await fetch(`${base.replace(/\/api$/, "")}/elimina-account`)).text();
+    expect(del).toContain('Elimina account');
   });
 
   it('demo: account IT e impianto di esempio (una macchina con totem per postazione, due tornelli)', async () => {

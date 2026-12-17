@@ -55,6 +55,10 @@ export interface Snapshot {
   jobRoles: JobRole[];
   /** Macchine con totem e tornelli delle timbrature (codificati dall'IT) */
   devices: Device[];
+  /** HR: richieste di registrazione dei lavoratori in attesa di approvazione */
+  registrationRequests?: RegistrationRequest[];
+  /** HR e IT: codice aziendale da dare ai lavoratori per registrarsi (versione ufficiale) */
+  companyCode?: string;
   /** Notifiche del lavoratore collegato all'account (vuoto per chi non è un lavoratore) */
   notifications: AppNotification[];
 }
@@ -149,6 +153,26 @@ export interface AuthConfig {
   departments?: DepartmentId[];
   /** Versione ufficiale appena installata: nessun account, va creato l'account IT */
   setup?: boolean;
+  /** Versione ufficiale: per registrarsi serve il codice aziendale e la richiesta va approvata dall'HR */
+  approval?: boolean;
+  /** Titolare del trattamento dei dati, mostrato nell'informativa privacy */
+  company?: { name: string; email: string };
+}
+
+/** Lavoratore che si è registrato e aspetta l'approvazione dell'ufficio HR */
+export interface RegistrationRequest {
+  id: string;
+  firstName: string;
+  lastName: string;
+  phone: string;
+  email: string;
+  department: DepartmentId;
+  createdAt: string;
+}
+
+/** Eliminazione del proprio account: serve la password attuale */
+export interface DeleteAccountInput {
+  password: string;
 }
 
 export interface MeResponse {
@@ -283,10 +307,18 @@ export interface RegisterInput {
   /** Unica scelta del lavoratore: aggiorna il listone del reparto */
   department: DepartmentId;
   password: string;
+  /** Versione ufficiale: codice aziendale ricevuto dall'ufficio HR */
+  companyCode?: string;
 }
 
-/** Registrazione riuscita: il lavoratore entra subito con la sua matricola */
+/** Registrazione riuscita (demo) o configurazione iniziale: si entra subito con il nuovo account */
 export interface RegisterResponse extends MeResponse {
+  notice: Notice;
+}
+
+/** Versione ufficiale: la registrazione resta in attesa dell'approvazione dell'ufficio HR */
+export interface PendingRegistrationResponse {
+  pending: true;
   notice: Notice;
 }
 
