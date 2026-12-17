@@ -54,6 +54,7 @@ Riporta davvero l'app alla v1.12.0: il codice torna com'era, con un nuovo commit
 <!-- tabella:inizio -->
 | Versione | Data | Titolo | Parole chiave | Branch |
 |---|---|---|---|---|
+| [v1.26.0](#v1260) | 2026-12-17 | Pronta per gli store: codice aziendale con approvazione HR, eliminazione account, privacy, server su Render | `pubblicazione-store` | `feature/pubblicazione-store` |
 | [v1.25.0](#v1250) | 2026-12-16 | Icona dell'app per App Store, Play Store e versione web | `icona-app` | `feature/icona-app` |
 | [v1.24.1](#v1241) | 2026-12-16 | Ogni account registrato va su Supabase | `account-supabase` | `feature/account-supabase` |
 | [v1.24.0](#v1240) | 2026-12-16 | Versione ufficiale vergine con account IT, codifica di macchine con totem e tornelli, demo separata | `versione-ufficiale` | `feature/versione-ufficiale` |
@@ -94,6 +95,17 @@ Riporta davvero l'app alla v1.12.0: il codice torna com'era, con un nuovo commit
 ## Dettagli
 
 <!-- dettagli -->
+
+### v1.26.0
+
+**Pronta per gli store: codice aziendale con approvazione HR, eliminazione account, privacy, server su Render** · 2026-12-17
+
+- Parole chiave: `pubblicazione-store`
+- Branch: `feature/pubblicazione-store`
+- Modifiche:
+  - nuovo(pubblicazione-store): registrazione con codice aziendale e approvazione HR, eliminazione del proprio account, informativa privacy nell'app e pagine /privacy e /elimina-account
+  - nuovo(pubblicazione-store): server su Render (render.yaml), build EAS verso il server https, solo iPhone, avviso HR delle registrazioni in attesa e guida PUBBLICAZIONE.md
+- Tornare a questa versione: `npm run ripristina -- v1.26.0`
 
 ### v1.25.0
 
