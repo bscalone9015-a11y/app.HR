@@ -1166,6 +1166,18 @@ describe('versione ufficiale vergine: account IT e dispositivi', () => {
     expect((await anon().call('POST', '/auth/register', { ...worker, companyCode: renewed.body.result })).status).toBe(202);
   });
 
+  it('un impianto configurato prima del codice aziendale lo riceve al riavvio del server', async () => {
+    const it = await setupIt();
+    await db.run('DELETE FROM settings');
+    expect((await it.state()).companyCode).toBeUndefined();
+    const { createServices } = await import('./services');
+    const code = await createServices(db, () => NOW).ensureCompanyCode();
+    expect(code).toMatch(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+    expect((await it.state()).companyCode).toBe(code);
+    // la seconda volta resta lo stesso
+    expect(await createServices(db, () => NOW).ensureCompanyCode()).toBe(code);
+  });
+
   it('ognuno può eliminare il proprio account; la scheda di lavoro resta all’HR', async () => {
     const it = await setupIt();
     // l'unico account IT non può eliminarsi (nessuno configurerebbe più l'impianto)

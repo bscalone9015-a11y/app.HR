@@ -943,6 +943,11 @@ export function createServices(db: Db, clock: Clock) {
       });
     },
 
+    /** Avvio della versione ufficiale: anche un impianto configurato prima del codice aziendale ne riceve uno */
+    async ensureCompanyCode(): Promise<string> {
+      return await transaction(db, async () => await companyCode());
+    },
+
     /** HR o IT: nuovo codice aziendale (quello vecchio smette di funzionare, gli account restano) */
     async regenerateCompanyCode(actor: SessionUser): Promise<ServiceResult<string>> {
       return await transaction(db, async () => {

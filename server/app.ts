@@ -115,6 +115,8 @@ function catchAsync(app: express.Express) {
 
 export async function createApp({ db, clock = () => new Date(), demo = false, staticDir, limiter = new LoginLimiter(), reminderIntervalMs = 0, simulate = false, watchDatabase = false, registration = true, registerLimiter = new LoginLimiter(10, 60 * 60 * 1000), trustProxy }: AppOptions) {
   const services = createServices(db, clock);
+  // versione ufficiale con registrazione aperta: il codice aziendale deve esistere (anche per gli impianti già configurati)
+  if (!demo && registration && (await repo.userCount(db)) > 0) await services.ensureCompanyCode();
   // capi creati con versioni precedenti: scheda lavoratore indiretta (codice dipendente, tornello)
   await transaction(db, async () => await linkAllLeads(db, clock().toISOString()));
   const app = express();
