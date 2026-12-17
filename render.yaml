@@ -1,0 +1,34 @@
+# Server ufficiale di WorkShift Pro su Render (https incluso), collegato al database Supabase.
+# Render → New → Blueprint → scegli questo repository: crea il servizio e chiede i valori "sync: false".
+# A ogni push sul main Render ricostruisce e riavvia il server da solo.
+services:
+  - type: web
+    name: workshift-pro
+    runtime: node
+    region: frankfurt
+    # starter: sempre acceso (il piano gratuito si addormenta e l'app impiegherebbe ~1 minuto ad aprirsi)
+    plan: starter
+    branch: main
+    autoDeploy: true
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      # versione ufficiale: niente account di prova, primo accesso = configurazione dell'account IT
+      - key: DEMO_MODE
+        value: "false"
+      # Render sta davanti al server: serve a contare i tentativi di accesso per l'IP vero
+      - key: TRUST_PROXY
+        value: "1"
+      # Supabase → Connect → Session pooler (porta 5432): lo inserisci tu su Render, mai nel repository
+      - key: DATABASE_URL
+        sync: false
+      - key: DATABASE_CA_CERT
+        value: ./supabase-ca.crt
+      # titolare del trattamento mostrato nell'informativa privacy (es. "Rossi Metalli S.r.l.", "privacy@rossimetalli.it")
+      - key: COMPANY_NAME
+        sync: false
+      - key: COMPANY_EMAIL
+        sync: false

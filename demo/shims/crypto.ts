@@ -16,6 +16,14 @@ export function randomBytes(n: number) {
   return b;
 }
 export const randomUUID = () => crypto.randomUUID();
+/** Intero casuale in [0, max) senza sbilanciamento (codice aziendale) */
+export function randomInt(max: number) {
+  const limit = Math.floor(0x100000000 / max) * max;
+  const v = new Uint32Array(1);
+  do crypto.getRandomValues(v);
+  while ((v[0] ?? 0) >= limit);
+  return (v[0] ?? 0) % max;
+}
 
 export function scryptSync(password: string, salt: Uint8Array, keylen: number, o: { N: number; r: number; p: number }) {
   return Buffer.from(scrypt(password, salt, { N: o.N, r: o.r, p: o.p, dkLen: keylen }));

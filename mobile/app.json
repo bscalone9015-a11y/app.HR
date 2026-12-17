@@ -7,7 +7,7 @@
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
     "ios": {
-      "supportsTablet": true,
+      "supportsTablet": false,
       "bundleIdentifier": "it.workshift.pro",
       "infoPlist": {
         "NSFaceIDUsageDescription": "WorkShift Pro usa Face ID per farti accedere senza password.",

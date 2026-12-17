@@ -66,6 +66,7 @@ function Workspace() {
   const logout = useApp((s) => s.logout);
   const resetDemo = useApp((s) => s.resetDemo);
   const demo = useApp((s) => s.authConfig?.demo ?? false);
+  const registrations = useApp((s) => s.registrationRequests?.length ?? 0);
   const [view, setView] = useState<View>('manage');
   const [viewAs, setViewAs] = useState('');
   const [pwdOpen, setPwdOpen] = useState(false);
@@ -137,7 +138,8 @@ function Workspace() {
     ? [
         { id: null, label: 'Home', icon: 'home' },
         { id: 'approvals', label: 'Permessi', icon: 'check' },
-        { id: 'users', label: 'Utenti', icon: 'key' },
+        // badge: lavoratori registrati dall'app che aspettano l'approvazione
+        { id: 'users', label: 'Utenti', icon: 'key', badge: registrations },
         { ...reparto, badge: 0 },
       ]
     : showEmployee

@@ -171,8 +171,9 @@ export const useApp = create<AppState>()((set, get) => {
     register: async (input) => {
       try {
         const res = await api.register(input);
-        notify(res.notice);
+        // in attesa dell'HR: lo dice già la schermata di conferma
         if ('pending' in res) return 'pending';
+        notify(res.notice);
         // nell'app: le credenziali restano sul telefono per Face ID / impronta
         rememberCredentials(res.user.username, input.password);
         set({ ...EMPTY, auth: 'authenticated', user: res.user, status: 'loading' });

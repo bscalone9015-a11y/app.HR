@@ -13,7 +13,7 @@ if (existsSync('.env')) process.loadEnvFile('.env');
 
 const TABLES = [
   'users', 'sessions', 'biometric_credentials', 'employees', 'leave_requests', 'justifications', 'attendance', 'shifts',
-  'overtime_decisions', 'scans', 'notifications', 'audit_log', 'simulated_attendance', 'devices', 'departments', 'job_roles', 'safety_roles',
+  'overtime_decisions', 'scans', 'notifications', 'audit_log', 'simulated_attendance', 'devices', 'registration_requests', 'settings', 'departments', 'job_roles', 'safety_roles',
 ];
 
 const url = process.env.DATABASE_URL?.trim();

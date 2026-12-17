@@ -106,7 +106,11 @@ export function LoginPage() {
         {config?.registration && (
           <div className="mt-4 rounded-2xl border border-slate-200 bg-white p-4 text-center shadow-sm dark:border-slate-800 dark:bg-slate-900">
             <p className="text-sm font-medium">Sei un nuovo lavoratore?</p>
-            <p className="mb-3 text-xs text-slate-500">Crea il tuo account e scegli il reparto: mansione e ruoli te li assegna l’ufficio HR.</p>
+            <p className="mb-3 text-xs text-slate-500">
+              {config?.approval
+                ? 'Ti serve il codice aziendale dell’ufficio HR: dopo la registrazione l’HR approva la richiesta.'
+                : 'Crea il tuo account e scegli il reparto: mansione e ruoli te li assegna l’ufficio HR.'}
+            </p>
             <Button type="button" variant="secondary" className="w-full" onClick={() => setRegistering(true)} data-testid="register-open">
               Registrati
             </Button>

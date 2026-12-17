@@ -121,6 +121,8 @@ l'account HR iniziale, che poi crea gli altri da **Utenti & Accessi**.
 | `DATABASE_CA_CERT` | — | Certificato SSL di Supabase: verifica anche l'identità del server (consigliato) |
 | `DATABASE_PATH` | `data/workshift.db` | Percorso del file SQLite, usato senza `DATABASE_URL` (`:memory:` per un DB volatile) |
 | `ALLOW_LOCAL_DB` | — | Versione ufficiale (`DEMO_MODE=false`): senza `DATABASE_URL` il server non parte, così ogni account finisce su Supabase. `1` = usa apposta il file SQLite |
+| `TRUST_PROXY` | — | Numero di proxy davanti al server (Render: `1`): i limiti di tentativi contano l'IP vero di chi si collega |
+| `COMPANY_NAME`, `COMPANY_EMAIL` | — | Titolare del trattamento mostrato nell'informativa privacy (`/privacy`, `/elimina-account` e menu dell'app) |
 | `APP_TIMEZONE` | `Europe/Rome` | Fuso per orari di timbratura e "oggi" |
 | `DEMO_MODE` | `true` in sviluppo, `false` in produzione | Dati e account demo, reset demo |
 | `SIMULATE_SHIFTS` | — | Solo in demo. Con SQLite: `1` fa generare al server le timbrature del reparto turno per turno, come fa la demo nel browser. Con Supabase la registrazione automatica nel database (pg_cron) è attiva di default: `0` la spegne |
